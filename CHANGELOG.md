@@ -9,6 +9,8 @@ Historical benchmark scores are not evidence for the redesigned default path.
 
 # Unreleased
 
+- Use stable `0.2.0` for the README quickstart and offer `0.3.0rc1` as an
+  explicit preview install.
 - Clarify that quickstart recall searches the whole shared store and may return
   notes saved before the demo.
 - Pin supersession fail-open, cache reload, annotation, and ephemera filtering
