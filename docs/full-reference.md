@@ -116,13 +116,16 @@ The output includes a state and a next action:
 
 For a `conflict`, review the client's saved `fidelis` entry. Re-enable it if
 intended, or remove it through the client before running install again with the
-same settings or scope. Gemini and OpenClaw entries with remote transport
-settings count as conflicts even when the saved command and arguments match.
+same settings or scope. A remote or disabled entry can conflict even when its
+saved command and arguments match. Local metadata such as environment entries
+or a Copilot tool filter does not affect the registration check.
 
 Status checks registration only, not credentials, environment variables,
 backend health, live connections, or tool discovery. Use `fidelis health` and
 the client's tool list for those separate checks. Output excludes raw config,
 native diagnostics, saved launch commands, and environment values.
+Direct config inspection accepts regular files up to 16 MiB, including
+symlinks to regular files. OpenClaw uses its native reader after a file check.
 
 `--settings PATH` selects a configuration for Claude, Cursor, Copilot, or
 OpenClaw, using the same defaults and environment overrides as install.

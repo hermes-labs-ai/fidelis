@@ -19,6 +19,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -1394,6 +1395,7 @@ def _reject_scope(client: str) -> bool:
 
 
 STATUS_TIMEOUT_SECONDS = 5.0
+STATUS_CONFIG_MAX_BYTES = 16 * 1024 * 1024
 MCP_CLIENTS = ("claude", "codex", "cursor", "copilot", "gemini", "openclaw")
 
 
@@ -1402,11 +1404,11 @@ def _status_enabled(entry: dict) -> bool:
     return entry.get("enabled", True) is True and entry.get("disabled", False) is False
 
 
-def _status_native_stdio(entry: dict) -> bool:
-    """Treat mixed or remote Gemini and OpenClaw registrations as conflicts."""
+def _status_native_stdio(entry: dict, local_types: tuple[str, ...] = ("stdio",)) -> bool:
+    """Treat disabled, mixed, or remote registrations as conflicts."""
     return (
         _status_enabled(entry)
-        and entry.get("type", "stdio") == "stdio"
+        and entry.get("type", "stdio") in local_types
         and entry.get("transport", "stdio") == "stdio"
         and entry.get("url") in (None, "")
         and entry.get("httpUrl") in (None, "")
@@ -1431,11 +1433,22 @@ def _status_entry(servers: dict, matches) -> str:
     return "configured" if matches(servers[MCP_SERVER_NAME]) else "conflict"
 
 
-def _status_json_servers(path: Path) -> dict:
+def _status_json_servers(path: Path, *, allow_comments: bool = False) -> dict:
     try:
-        config = json.loads(path.read_text())
+        # Follow ordinary symlinks, but never wait for a writer to open a FIFO.
+        # Validate the opened descriptor, so a path replacement cannot race the check.
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     except FileNotFoundError:
         return {}
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > STATUS_CONFIG_MAX_BYTES:
+            raise ValueError("unsupported MCP config file")
+        raw = stream.read(STATUS_CONFIG_MAX_BYTES + 1)
+    if len(raw) > STATUS_CONFIG_MAX_BYTES:
+        raise ValueError("MCP config file exceeds the status limit")
+    text = raw.decode("utf-8")
+    config = json.loads(_strip_json_comments(text) if allow_comments else text)
     if not isinstance(config, dict) or not isinstance(config.get("mcpServers", {}), dict):
         raise ValueError("invalid MCP config shape")
     return config.get("mcpServers", {})
@@ -1470,9 +1483,7 @@ def _mcp_status_state(args, client: str) -> str:
         version, answered = _gemini_version(binary, timeout=STATUS_TIMEOUT_SECONDS)
         if not answered or version is None or version < GEMINI_MCP_MIN_VERSION:
             return "unavailable"
-        servers, error = _read_gemini_servers(gemini_settings_path(scope))
-        if error:
-            return "unavailable"
+        servers = _status_json_servers(gemini_settings_path(scope), allow_comments=True)
         return _status_entry(
             servers,
             lambda entry: _gemini_entry_matches(entry) and _status_native_stdio(entry),
@@ -1483,9 +1494,11 @@ def _mcp_status_state(args, client: str) -> str:
             return "unavailable"
         path = openclaw_config_path(settings)
         try:
-            path.stat()
+            info = path.stat()
         except FileNotFoundError:
             return "absent"
+        if not stat.S_ISREG(info.st_mode) or info.st_size > STATUS_CONFIG_MAX_BYTES:
+            return "unavailable"
         state, entry, _ = _openclaw_state(binary, path, timeout=STATUS_TIMEOUT_SECONDS)
         if state == _OC_ABSENT:
             return "absent"
@@ -1497,14 +1510,20 @@ def _mcp_status_state(args, client: str) -> str:
             else "conflict"
         )
     if client == "copilot":
-        path, expected = copilot_config_path(settings), copilot_server_entry()
-    elif client == "cursor":
-        path = Path(settings).expanduser() if settings else CURSOR_SETTINGS
-        expected = _cursor_entry()
+        path = copilot_config_path(settings)
     else:
-        path = Path(settings).expanduser() if settings else DEFAULT_SETTINGS
-        expected = {"command": sys.executable, "args": [str(MCP_SERVER_FILE)]}
-    return _status_entry(_status_json_servers(path), lambda entry: entry == expected)
+        default = CURSOR_SETTINGS if client == "cursor" else DEFAULT_SETTINGS
+        path = Path(settings).expanduser() if settings else default
+    local_types = ("stdio", "local") if client == "copilot" else ("stdio",)
+    return _status_entry(
+        _status_json_servers(path),
+        lambda entry: (
+            isinstance(entry, dict)
+            and _status_native_stdio(entry, local_types)
+            and entry.get("command") == sys.executable
+            and entry.get("args") == [str(MCP_SERVER_FILE)]
+        ),
+    )
 
 
 def cmd_mcp_status(args) -> int:
