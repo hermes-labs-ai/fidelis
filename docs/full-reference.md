@@ -95,6 +95,43 @@ model extraction succeeded.
 
 ## MCP contracts
 
+`fidelis mcp status --client CLIENT` inspects the saved registration for Claude
+Code (`claude`, the default), Codex, Cursor, Copilot CLI, Gemini CLI, or OpenClaw.
+It does not write configuration, create backups, repair entries, or start an
+MCP server. Codex and OpenClaw use their native read-only MCP commands; Gemini
+uses its version command and the selected JSON-with-comments settings file.
+Each native command has a five-second timeout. OpenClaw may use both `show`
+and `list` to distinguish an absent entry from an unreadable configuration.
+Fidelis makes no connectivity probe. Native inspection commands retain their
+usual startup behavior.
+
+The output includes a state and a next action:
+
+| State | Meaning | Exit code |
+| --- | --- | --- |
+| `configured` | Current installation's enabled launch registration | 0 |
+| `absent` | No saved `fidelis` entry in the selected configuration | 1 |
+| `conflict` | A foreign, stale, disabled, or incompatible named entry | 1 |
+| `unavailable` | Configuration or required client CLI could not be read or verified, or unsupported options were selected | 1 |
+
+For a `conflict`, review the client's saved `fidelis` entry. Re-enable it if
+intended, or remove it through the client before running install again with the
+same settings or scope. Gemini and OpenClaw entries with remote transport
+settings count as conflicts even when the saved command and arguments match.
+
+Status checks registration only, not credentials, environment variables,
+backend health, live connections, or tool discovery. Use `fidelis health` and
+the client's tool list for those separate checks. Output excludes raw config,
+native diagnostics, saved launch commands, and environment values.
+
+`--settings PATH` selects a configuration for Claude, Cursor, Copilot, or
+OpenClaw, using the same defaults and environment overrides as install.
+Codex uses its native configuration and does not accept `--settings`.
+Gemini accepts `--scope user|project` (default `user`), requires Gemini CLI
+0.1.19 or newer with a readable version, and does not accept `--settings`.
+Project scope from the home directory is refused because it resolves to the
+user configuration. `--scope` is unavailable for other clients.
+
 Exactly six tools are exposed: `fidelis_recall`, `fidelis_store`,
 `fidelis_correct`, `fidelis_get`, `fidelis_recent`, `fidelis_health`.
 

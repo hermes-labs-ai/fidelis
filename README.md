@@ -80,4 +80,8 @@ The [LongMemEval-S retrieval run](bench/DEFAULT-RETRIEVAL-METHODOLOGY.md) measur
 
 [Preview reference](docs/full-reference.md) · [Upgrade notes](docs/releases/0.3.0rc1.md) · [Contribute](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
 
+When using Fidelis from this checkout, run `fidelis mcp status --client codex`
+to inspect the saved registration. The [MCP reference](docs/full-reference.md#mcp-contracts)
+covers the six clients, registration states, and next actions.
+
 This checkout is licensed under [Apache-2.0](LICENSE). The published 0.2.0 release uses the [MIT license](https://github.com/hermes-labs-ai/fidelis/blob/v0.2.0/LICENSE). [Hermes Labs](https://hermes-labs.ai) builds agentic infrastructure for autonomous systems.
