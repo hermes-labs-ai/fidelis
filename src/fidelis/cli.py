@@ -737,6 +737,14 @@ def main():
                                  help="Remove an entry named 'fidelis' even if it doesn't look like ours "
                                       "(Copilot CLI, Gemini CLI, OpenClaw)")
     p_mcp_uninstall.set_defaults(func=lambda a: sys.exit(_cmd_mcp_uninstall(a)))
+    p_mcp_status = mcp_sub.add_parser("status", help="Inspect saved MCP registration without changing it")
+    p_mcp_status.add_argument("--client", choices=("claude", "codex", "cursor", "copilot", "gemini", "openclaw"), default="claude",
+                              help="MCP client to inspect (default: claude)")
+    p_mcp_status.add_argument("--settings",
+                              help="Config file to read (Claude, Cursor, Copilot or OpenClaw only)")
+    p_mcp_status.add_argument("--scope", choices=("user", "project"), default=None,
+                              help="Gemini CLI only: settings scope to inspect (default: user)")
+    p_mcp_status.set_defaults(func=lambda a: sys.exit(_cmd_mcp_status(a)))
 
     args = parser.parse_args()
     args.func(args)
@@ -763,6 +771,11 @@ def _cmd_mcp_install(args):
 def _cmd_mcp_uninstall(args):
     from fidelis.mcp_cmd import cmd_mcp_uninstall
     return cmd_mcp_uninstall(args)
+
+
+def _cmd_mcp_status(args):
+    from fidelis.mcp_cmd import cmd_mcp_status
+    return cmd_mcp_status(args)
 
 
 def _cmd_sessions_ingest(args):

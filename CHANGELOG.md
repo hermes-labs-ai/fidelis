@@ -9,6 +9,8 @@ Historical benchmark scores are not evidence for the redesigned default path.
 
 # Unreleased
 
+- Add read-only `fidelis mcp status` for all six supported clients, with
+  registration states, next actions, and bounded native reads.
 - Add a Haystack example that prepares chat messages with the released Fidelis scaffold.
 - Use stable `0.2.0` for the README quickstart and offer `0.3.0rc1` as an
   explicit preview install.

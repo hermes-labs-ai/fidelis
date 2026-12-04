@@ -19,6 +19,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -191,12 +192,13 @@ def _codex_cli() -> str | None:
     return shutil.which("codex")
 
 
-def _codex_get(codex_bin: str) -> tuple[int, dict | None, str]:
+def _codex_get(codex_bin: str, timeout: float | None = None) -> tuple[int, dict | None, str]:
     result = subprocess.run(
         [codex_bin, "mcp", "get", MCP_SERVER_NAME, "--json"],
         capture_output=True,
         text=True,
         check=False,
+        **({"timeout": timeout} if timeout is not None else {}),
     )
     if result.returncode != 0:
         return result.returncode, None, result.stderr.strip()
@@ -698,7 +700,9 @@ def _gemini_entry_matches(entry: object) -> bool:
     return [str(value) for value in args] == [str(MCP_SERVER_FILE)]
 
 
-def _gemini_version(gemini_bin: str) -> tuple[tuple[int, ...] | None, bool]:
+def _gemini_version(
+    gemini_bin: str, timeout: float | None = None
+) -> tuple[tuple[int, ...] | None, bool]:
     """Read `gemini --version` as ``(version, answered)``.
 
     `--version` is answered before the auth check, so this works on a host
@@ -708,7 +712,8 @@ def _gemini_version(gemini_bin: str) -> tuple[tuple[int, ...] | None, bool]:
     moment later and can say what is actually wrong with it."""
     try:
         result = subprocess.run(
-            [gemini_bin, "--version"], capture_output=True, text=True, check=False
+            [gemini_bin, "--version"], capture_output=True, text=True, check=False,
+            **({"timeout": timeout} if timeout is not None else {}),
         )
     except OSError:
         return None, False
@@ -1106,7 +1111,9 @@ def _openclaw_error_message(payload: object) -> str | None:
     return str(error.get("message", ""))
 
 
-def _run_openclaw(openclaw_bin: str, arguments: list[str], config_path: Path):
+def _run_openclaw(
+    openclaw_bin: str, arguments: list[str], config_path: Path, timeout: float | None = None
+):
     env = dict(os.environ)
     env["OPENCLAW_CONFIG_PATH"] = str(config_path)
     return subprocess.run(
@@ -1115,12 +1122,16 @@ def _run_openclaw(openclaw_bin: str, arguments: list[str], config_path: Path):
         text=True,
         check=False,
         env=env,
+        **({"timeout": timeout} if timeout is not None else {}),
     )
 
 
-def _openclaw_json(openclaw_bin: str, arguments: list[str], config_path: Path):
+def _openclaw_json(
+    openclaw_bin: str, arguments: list[str], config_path: Path, timeout: float | None = None
+):
     """Run a read-only openclaw command and parse its ``--json`` stdout."""
-    result = _run_openclaw(openclaw_bin, arguments, config_path)
+    kwargs = {"timeout": timeout} if timeout is not None else {}
+    result = _run_openclaw(openclaw_bin, arguments, config_path, **kwargs)
     try:
         payload = json.loads(result.stdout)
     except ValueError:
@@ -1128,7 +1139,9 @@ def _openclaw_json(openclaw_bin: str, arguments: list[str], config_path: Path):
     return result, payload
 
 
-def _openclaw_state(openclaw_bin: str, config_path: Path) -> tuple[str, object, str]:
+def _openclaw_state(
+    openclaw_bin: str, config_path: Path, timeout: float | None = None
+) -> tuple[str, object, str]:
     """Ask OpenClaw what ``mcp.servers.fidelis`` currently is.
 
     Fidelis never parses the config itself. JSON5 is a superset of JSON, so a
@@ -1155,7 +1168,8 @@ def _openclaw_state(openclaw_bin: str, config_path: Path) -> tuple[str, object, 
         # itself would read.
         return _OC_ABSENT, None, ""
 
-    result, payload = _openclaw_json(openclaw_bin, openclaw_show_arguments(), config_path)
+    kwargs = {"timeout": timeout} if timeout is not None else {}
+    result, payload = _openclaw_json(openclaw_bin, openclaw_show_arguments(), config_path, **kwargs)
     if (
         result.returncode == 0
         and isinstance(payload, dict)
@@ -1166,7 +1180,7 @@ def _openclaw_state(openclaw_bin: str, config_path: Path) -> tuple[str, object, 
         return state, payload, ""
     show_detail = _openclaw_error_message(payload) or result.stderr.strip()
 
-    result, payload = _openclaw_json(openclaw_bin, openclaw_list_arguments(), config_path)
+    result, payload = _openclaw_json(openclaw_bin, openclaw_list_arguments(), config_path, **kwargs)
     if (
         result.returncode != 0
         or not isinstance(payload, dict)
@@ -1378,6 +1392,174 @@ def _reject_scope(client: str) -> bool:
         file=sys.stderr,
     )
     return True
+
+
+STATUS_TIMEOUT_SECONDS = 5.0
+STATUS_CONFIG_MAX_BYTES = 16 * 1024 * 1024
+MCP_CLIENTS = ("claude", "codex", "cursor", "copilot", "gemini", "openclaw")
+
+
+def _status_enabled(entry: dict) -> bool:
+    """Disabled or non-boolean enable flags cannot prove a launch registration."""
+    return entry.get("enabled", True) is True and entry.get("disabled", False) is False
+
+
+def _status_native_stdio(entry: dict, local_types: tuple[str, ...] = ("stdio",)) -> bool:
+    """Treat disabled, mixed, or remote registrations as conflicts."""
+    return (
+        _status_enabled(entry)
+        and entry.get("type", "stdio") in local_types
+        and entry.get("transport", "stdio") == "stdio"
+        and entry.get("url") in (None, "")
+        and entry.get("httpUrl") in (None, "")
+    )
+
+
+def _status_codex_matches(entry: dict) -> bool:
+    transport = entry.get("transport", entry)
+    return (
+        isinstance(transport, dict)
+        and _status_enabled(entry)
+        and _status_enabled(transport)
+        and transport.get("type", "stdio") == "stdio"
+        and transport.get("command") == sys.executable
+        and transport.get("args") == [str(MCP_SERVER_FILE)]
+    )
+
+
+def _status_entry(servers: dict, matches) -> str:
+    if MCP_SERVER_NAME not in servers:
+        return "absent"
+    return "configured" if matches(servers[MCP_SERVER_NAME]) else "conflict"
+
+
+def _status_path_is_absent(path: Path) -> bool:
+    """After ENOENT, distinguish a missing leaf from a dangling symlink."""
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
+def _status_json_servers(path: Path, *, allow_comments: bool = False) -> dict:
+    try:
+        # Follow ordinary symlinks, but never wait for a writer to open a FIFO.
+        # Validate the opened descriptor, so a path replacement cannot race the check.
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except FileNotFoundError:
+        if _status_path_is_absent(path):
+            return {}
+        raise
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > STATUS_CONFIG_MAX_BYTES:
+            raise ValueError("unsupported MCP config file")
+        raw = stream.read(STATUS_CONFIG_MAX_BYTES + 1)
+    if len(raw) > STATUS_CONFIG_MAX_BYTES:
+        raise ValueError("MCP config file exceeds the status limit")
+    text = raw.decode("utf-8")
+    config = json.loads(_strip_json_comments(text) if allow_comments else text)
+    if not isinstance(config, dict) or not isinstance(config.get("mcpServers", {}), dict):
+        raise ValueError("invalid MCP config shape")
+    return config.get("mcpServers", {})
+
+
+def _mcp_status_state(args, client: str) -> str:
+    """Inspect registration only. Never invoke installation or a server probe."""
+    settings = getattr(args, "settings", None)
+    scope = _explicit_gemini_scope(args)
+    if scope and client != "gemini":
+        return "unavailable"
+    if settings and client in ("codex", "gemini"):
+        return "unavailable"
+    if client == "codex":
+        binary = _codex_cli()
+        if not binary:
+            return "unavailable"
+        rc, entry, error = _codex_get(binary, timeout=STATUS_TIMEOUT_SECONDS)
+        if rc:
+            message = error.strip().removeprefix("Error:").strip()
+            return "absent" if message == "No MCP server named 'fidelis' found." else "unavailable"
+        if not isinstance(entry, dict):
+            return "unavailable"
+        return "configured" if _status_codex_matches(entry) else "conflict"
+    if client == "gemini":
+        scope = scope or "user"
+        if _project_scope_collides_with_user(scope):
+            return "unavailable"
+        binary = shutil.which("gemini")
+        if not binary:
+            return "unavailable"
+        version, answered = _gemini_version(binary, timeout=STATUS_TIMEOUT_SECONDS)
+        if not answered or version is None or version < GEMINI_MCP_MIN_VERSION:
+            return "unavailable"
+        servers = _status_json_servers(gemini_settings_path(scope), allow_comments=True)
+        return _status_entry(
+            servers,
+            lambda entry: _gemini_entry_matches(entry) and _status_native_stdio(entry),
+        )
+    if client == "openclaw":
+        binary = _openclaw_cli()
+        if not binary:
+            return "unavailable"
+        path = openclaw_config_path(settings)
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            return "absent" if _status_path_is_absent(path) else "unavailable"
+        if not stat.S_ISREG(info.st_mode) or info.st_size > STATUS_CONFIG_MAX_BYTES:
+            return "unavailable"
+        state, entry, _ = _openclaw_state(binary, path, timeout=STATUS_TIMEOUT_SECONDS)
+        if state == _OC_ABSENT:
+            return "absent"
+        if state == _OC_UNKNOWN:
+            return "unavailable"
+        return (
+            "configured"
+            if _openclaw_entry_matches(entry) and _status_native_stdio(entry)
+            else "conflict"
+        )
+    if client == "copilot":
+        path = copilot_config_path(settings)
+    else:
+        default = CURSOR_SETTINGS if client == "cursor" else DEFAULT_SETTINGS
+        path = Path(settings).expanduser() if settings else default
+    local_types = ("stdio", "local") if client == "copilot" else ("stdio",)
+    return _status_entry(
+        _status_json_servers(path),
+        lambda entry: (
+            isinstance(entry, dict)
+            and _status_native_stdio(entry, local_types)
+            and entry.get("command") == sys.executable
+            and entry.get("args") == [str(MCP_SERVER_FILE)]
+        ),
+    )
+
+
+def cmd_mcp_status(args) -> int:
+    """Print safe, read-only registration status for the selected client."""
+    client = getattr(args, "client", "claude")
+    if client not in MCP_CLIENTS:
+        client, state = "unknown", "unavailable"
+    else:
+        try:
+            state = _mcp_status_state(args, client)
+        except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
+            state = "unavailable"
+    actions = {
+        "configured": "Restart the client to discover Fidelis tools; use fidelis health to check the service.",
+        "absent": f"Run fidelis mcp install --client {client} with the same settings/scope selection.",
+        "conflict": (
+            "Review the fidelis entry in the client settings. Re-enable it if intended, or "
+            f"remove it there before running fidelis mcp install --client {client} "
+            "with the same settings/scope selection."
+        ),
+        "unavailable": "Check config readability and the client CLI/version; use --scope only for Gemini and --settings only for Claude, Cursor, Copilot or OpenClaw, then rerun status.",
+    }
+    print(f"{client}: {state}")
+    print(f"next: {actions[state]}")
+    return 0 if state == "configured" else 1
 
 
 def cmd_mcp_install(args) -> int:
