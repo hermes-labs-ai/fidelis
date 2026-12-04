@@ -64,6 +64,8 @@ In 0.2.0, the client gets tools for recall, vector search, service health, and p
 
 Fidelis has optional extraction and model-assisted routes that can transform or filter inputs. Retrieved text can still be wrong or out of date, and your agent's model provider may see it when answering.
 
+Building with Haystack? Run the [offline prompt example](examples/haystack-fidelis/) with synthetic evidence.
+
 ## Try the 0.3.0rc1 preview
 
 The prerelease adds correction history, validity dates, and tools to store, correct, fetch, and inspect records. Read the [upgrade notes](docs/releases/0.3.0rc1.md) before switching an existing installation. For a fresh install, substitute this command for the stable `pip install` step above.
