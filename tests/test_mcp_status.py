@@ -316,6 +316,17 @@ def test_openclaw_nonregular_settings_are_not_sent_to_native_cli(isolated, monke
     assert capsys.readouterr().out.startswith("openclaw: unavailable\n")
 
 
+@pytest.mark.parametrize("client", ("claude", "openclaw"))
+def test_status_dangling_config_symlink_is_unavailable(client, isolated, monkeypatch, capsys):
+    path = config_path(client)
+    path.parent.mkdir(parents=True)
+    path.symlink_to(isolated / "missing.json")
+    monkeypatch.setattr(mcp_cmd.subprocess, "run", lambda *a, **kw: pytest.fail("started native CLI"))
+    assert mcp_cmd.cmd_mcp_status(arguments(client)) == 1
+    assert capsys.readouterr().out.startswith(f"{client}: unavailable\n")
+    assert path.is_symlink()
+
+
 @pytest.mark.parametrize("client", ("codex", "gemini", "openclaw"))
 @pytest.mark.parametrize("failure", (PermissionError(SECRET), UnicodeError(SECRET),
                                       subprocess.TimeoutExpired(SECRET, 5, output=SECRET)))

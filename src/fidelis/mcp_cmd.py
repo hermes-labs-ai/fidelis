@@ -1433,13 +1433,24 @@ def _status_entry(servers: dict, matches) -> str:
     return "configured" if matches(servers[MCP_SERVER_NAME]) else "conflict"
 
 
+def _status_path_is_absent(path: Path) -> bool:
+    """After ENOENT, distinguish a missing leaf from a dangling symlink."""
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
 def _status_json_servers(path: Path, *, allow_comments: bool = False) -> dict:
     try:
         # Follow ordinary symlinks, but never wait for a writer to open a FIFO.
         # Validate the opened descriptor, so a path replacement cannot race the check.
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     except FileNotFoundError:
-        return {}
+        if _status_path_is_absent(path):
+            return {}
+        raise
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_size > STATUS_CONFIG_MAX_BYTES:
@@ -1496,7 +1507,7 @@ def _mcp_status_state(args, client: str) -> str:
         try:
             info = path.stat()
         except FileNotFoundError:
-            return "absent"
+            return "absent" if _status_path_is_absent(path) else "unavailable"
         if not stat.S_ISREG(info.st_mode) or info.st_size > STATUS_CONFIG_MAX_BYTES:
             return "unavailable"
         state, entry, _ = _openclaw_state(binary, path, timeout=STATUS_TIMEOUT_SECONDS)
