@@ -87,7 +87,8 @@ def test_mcp_command_matches_the_registry_manifest():
     assert runtime_args == [("--from", f"{DISTRIBUTION}=={package['version']}")]
     assert entry["args"][:2] == ["--from", f"{DISTRIBUTION}=={package['version']}"]
 
-    assert [a["value"] for a in package["packageArguments"]] == entry["args"][2:]
+    assert entry["args"][2] == "fidelis"
+    assert [a["value"] for a in package["packageArguments"]] == entry["args"][3:]
 
 
 def test_plugin_root_carries_no_product_code():

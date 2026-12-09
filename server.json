@@ -26,10 +26,6 @@
       "packageArguments": [
         {
           "type": "positional",
-          "value": "fidelis"
-        },
-        {
-          "type": "positional",
           "value": "mcp"
         },
         {

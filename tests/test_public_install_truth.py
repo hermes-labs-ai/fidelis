@@ -73,7 +73,7 @@ def test_registry_manifest_pins_the_released_distribution():
     assert package["runtimeArguments"] == [
         {"type": "named", "name": "--from", "value": f'fidelis-memory=={package["version"]}'}
     ]
-    assert [arg["value"] for arg in package["packageArguments"]] == ["fidelis", "mcp", "serve"]
+    assert [arg["value"] for arg in package["packageArguments"]] == ["mcp", "serve"]
 
 
 def test_release_surfaces_do_not_recycle_historical_scores():

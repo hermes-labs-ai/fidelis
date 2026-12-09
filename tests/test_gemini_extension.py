@@ -58,6 +58,7 @@ def test_manifest_launches_the_registry_published_package():
     expected = [
         runtime["name"],
         runtime["value"],
+        "fidelis",
         *package_args,
     ]
     assert entry["args"] == expected
