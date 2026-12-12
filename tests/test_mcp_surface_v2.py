@@ -583,3 +583,47 @@ def test_historical_recall_reports_relevance_order(monkeypatch):
     assert "relevance order" in output
     assert "current facts first" not in output
     assert output.index("id=old") < output.index("id=new")
+
+
+def test_recall_total_temporal_failure_does_not_claim_current_order(monkeypatch):
+    monkeypatch.setattr(mcp_server, "_http_post", lambda *args, **kwargs: {"memories": [
+        {"id": "first", "text": "first", "temporal": {"index": "unavailable"}},
+        {"id": "second", "text": "second", "temporal": {"index": "unavailable"}},
+    ]})
+    output = mcp_server._tool_fidelis_recall({"query": "example"})
+    assert "current facts first" not in output
+    assert "temporal ordering may be incomplete" in output
+    assert "0 current, 0 other, 2 supersession unknown" in output
+    assert output.index("id=first") < output.index("id=second")
+
+
+def test_recall_mixed_index_availability_counts_and_marks_hits(monkeypatch):
+    monkeypatch.setattr(mcp_server, "_http_post", lambda *args, **kwargs: {"memories": [
+        {"id": "current", "temporal": {"status": "current", "index": "ok"}},
+        {"id": "old", "temporal": {"status": "superseded", "index": "ok"}},
+        {"id": "unknown", "temporal": {"status": "current", "index": "unavailable"}},
+        {"id": "expired", "temporal": {"status": "expired", "index": "unavailable"}},
+    ]})
+    output = mcp_server._tool_fidelis_recall({"query": "example"})
+    assert "1 current, 1 other, 2 supersession unknown" in output
+    assert "current facts first" not in output
+    assert "SUPERSEDED" in output
+    assert "EXPIRED" in output
+    assert output.count("temporal index unavailable; supersession unknown") == 2
+
+
+def test_get_chain_does_not_assert_current_or_empty_forward_when_index_down(monkeypatch):
+    monkeypatch.setattr(mcp_server, "_http_post", lambda *args, **kwargs: {
+        "id": "new", "text": "new", "index": "unavailable",
+        "temporal": {"status": "current", "index": "unavailable"},
+        "supersedes": [
+            {"id": "old", "text": "old", "status": "current"},
+            {"id": "expired", "text": "expired", "status": "expired"},
+        ],
+        "superseded_by": [],
+    })
+    output = mcp_server._tool_fidelis_get({"id": "new"})
+    assert "old [supersession unknown]" in output
+    assert "expired [expired; supersession unknown]" in output
+    assert "superseded_by (newest last): (unknown)" in output
+    assert "[current]" not in output
