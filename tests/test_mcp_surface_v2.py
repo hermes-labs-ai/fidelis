@@ -627,3 +627,27 @@ def test_get_chain_does_not_assert_current_or_empty_forward_when_index_down(monk
     assert "expired [expired; supersession unknown]" in output
     assert "superseded_by (newest last): (unknown)" in output
     assert "[current]" not in output
+
+
+def test_recent_marks_unknown_supersession_when_index_unavailable(monkeypatch):
+    monkeypatch.setattr(mcp_server, "_http_post", lambda *args, **kwargs: {
+        "index": "unavailable", "records": [
+            {"id": "one", "text": "one", "status": "current"},
+            {"id": "two", "text": "two", "status": "expired"},
+        ],
+    })
+    output = mcp_server._tool_fidelis_recent({})
+    assert "temporal index unavailable; supersession unknown" in output
+    assert "id=one [supersession unknown]" in output
+    assert "id=two [expired; supersession unknown]" in output
+
+
+def test_recent_unavailable_empty_page_is_not_an_empty_store(monkeypatch):
+    monkeypatch.setattr(mcp_server, "_http_post", lambda *args, **kwargs: {
+        "index": "unavailable", "records": [],
+        "note": "recency browsing is not possible",
+    })
+    output = mcp_server._tool_fidelis_recent({})
+    assert "recent memories unavailable" in output
+    assert "recency browsing is not possible" in output
+    assert "0 memories" not in output

@@ -1563,15 +1563,24 @@ def _tool_fidelis_recent(arguments: dict) -> str:
     if res.get("error"):
         return _ToolError(f"error: {res['error']}")
     records = res.get("records", [])
+    index_unavailable = res.get("index") == "unavailable"
     if not records:
         note = res.get("note")
+        if index_unavailable:
+            return f"recent memories unavailable (temporal index unavailable).{f' {note}' if note else ''}"
         return f"0 memories.{f' {note}' if note else ''}"
     since_note = f" since {since}" if since else ""
     header = f"{len(records)} memories{since_note} (kind={kind}):"
     lines = [header]
+    if index_unavailable:
+        lines.append("temporal index unavailable; supersession unknown")
     for i, r in enumerate(records, 1):
         status = r.get("status", "current")
-        marker = "" if status == "current" else f" [{status}]"
+        if index_unavailable:
+            marker = (f" [{status}; supersession unknown]" if status != "current"
+                      else " [supersession unknown]")
+        else:
+            marker = "" if status == "current" else f" [{status}]"
         recorded = r.get("recorded_at") or "unknown"
         corrects = ""
         if kind == "corrections" and r.get("supersedes"):
