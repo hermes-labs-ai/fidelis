@@ -550,3 +550,36 @@ def test_exposed_memory_tools_return_full_verbatim_text(monkeypatch):
     assert text in mcp_server._tool_fidelis_recent({})
     got = mcp_server._tool_fidelis_get({"id": "new-id"})
     assert text in got and old in got
+
+
+def test_recall_exposes_unavailable_temporal_index(monkeypatch):
+    memories = [{"id": "synthetic-1", "text": "example", "temporal": {
+        "status": "current", "index": "unavailable",
+    }}]
+    monkeypatch.setattr(mcp_server, "_http_post", lambda *args, **kwargs: {"memories": memories})
+    output = mcp_server._tool_fidelis_recall({"query": "example"})
+    assert "0 current" in output
+    assert "1 supersession unknown" in output
+    assert "temporal index unavailable; supersession unknown" in output
+
+
+def test_get_exposes_unknown_supersession_when_index_unavailable(monkeypatch):
+    monkeypatch.setattr(mcp_server, "_http_post", lambda *args, **kwargs: {
+        "id": "synthetic-1", "text": "example", "index": "unavailable",
+        "temporal": {"status": "current", "index": "unavailable"},
+    })
+    output = mcp_server._tool_fidelis_get({"id": "synthetic-1"})
+    assert "status: current" not in output
+    assert "supersession unknown" in output
+    assert "chain may be incomplete" in output
+
+
+def test_historical_recall_reports_relevance_order(monkeypatch):
+    monkeypatch.setattr(mcp_server, "_http_post", lambda *args, **kwargs: {"memories": [
+        {"id": "old", "text": "old", "temporal": {"status": "superseded"}},
+        {"id": "new", "text": "new", "temporal": {"status": "current"}},
+    ]})
+    output = mcp_server._tool_fidelis_recall({"query": "example", "historical": True})
+    assert "relevance order" in output
+    assert "current facts first" not in output
+    assert output.index("id=old") < output.index("id=new")

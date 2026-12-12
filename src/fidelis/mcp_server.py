@@ -402,8 +402,9 @@ def _build_tools_v2() -> list[dict]:
                 'conversations. Default mode="fast" (vector search, '
                 '~0.1s); use mode="thorough" only when a fast result '
                 "looks wrong or stakes are high (~3s, hybrid search). "
-                "Current facts list first, superseded/expired after, "
-                "marked. Every hit shows its id, status, and recorded "
+                "By default current facts list first; historical mode keeps "
+                "relevance order. Non-current hits and unavailable temporal "
+                "indexes are marked. Every hit shows its id and recorded "
                 "date. Fix a stale hit with fidelis_correct; see its "
                 "history with fidelis_get. Do not use this to store a "
                 "new fact -- use fidelis_store instead."
@@ -1351,6 +1352,8 @@ def _v2_hit_line(memory: dict, index: int) -> str:
         parts.append(f"EXPIRED {temporal.get('valid_to')}")
     elif status == "not_yet_valid":
         parts.append(f"NOT YET VALID until {temporal.get('valid_from')}")
+    if temporal.get("index") == "unavailable":
+        parts.append("temporal index unavailable; supersession unknown")
     recorded_at = temporal.get("recorded_at")
     parts.append(f"recorded {recorded_at}" if recorded_at else "recorded: unknown")
     score = memory.get("score")
@@ -1391,15 +1394,30 @@ def _tool_fidelis_recall(arguments: dict) -> str:
     memories = res.get("memories", [])[:limit]
     if not memories:
         return f"no memories found (mode={mode})."
+    unknown_count = sum(
+        1 for m in memories
+        if isinstance(m.get("temporal"), dict)
+        and m["temporal"].get("index") == "unavailable"
+    )
     current_count = sum(
         1 for m in memories
-        if not isinstance(m.get("temporal"), dict) or m["temporal"].get("status", "current") == "current"
+        if not isinstance(m.get("temporal"), dict)
+        or (m["temporal"].get("index") != "unavailable"
+            and m["temporal"].get("status", "current") == "current")
     )
-    noncurrent_count = len(memories) - current_count
+    noncurrent_count = len(memories) - current_count - unknown_count
+    order = (
+        "relevance order; temporal states marked"
+        if arguments.get("historical")
+        else "current facts first; superseded/expired/not-yet-valid shown after, marked"
+    )
+    if unknown_count:
+        order += "; ordering may be incomplete when the temporal index is unavailable"
     header = (
-        f"{len(memories)} memories (mode={mode}): current facts first; "
-        f"superseded/expired/not-yet-valid shown after, marked "
-        f"({current_count} current, {noncurrent_count} other)."
+        f"{len(memories)} memories (mode={mode}): {order} "
+        f"({current_count} current, {noncurrent_count} other"
+        + (f", {unknown_count} supersession unknown" if unknown_count else "")
+        + ")."
     )
     lines = [header] + [_v2_hit_line(m, i) for i, m in enumerate(memories, 1)]
     return "\n".join(lines)
@@ -1485,7 +1503,14 @@ def _tool_fidelis_get(arguments: dict) -> str:
     if res.get("source"):
         lines.append(f"source: {res['source']}")
     status = temporal.get("status", "current")
-    status_line = f"status: {status}"
+    index_unavailable = (
+        res.get("index") == "unavailable" or temporal.get("index") == "unavailable"
+    )
+    status_line = (
+        "status: supersession unknown (temporal index unavailable)"
+        if index_unavailable and status == "current"
+        else f"status: {status}"
+    )
     if status == "superseded":
         by = ", ".join(str(b) for b in temporal.get("superseded_by") or [])
         if by:
@@ -1500,8 +1525,8 @@ def _tool_fidelis_get(arguments: dict) -> str:
     lines.extend(
         _render_chain_entries(res.get("superseded_by") or [], "superseded_by (newest last)")
     )
-    if res.get("index") == "unavailable":
-        lines.append("(temporal index unavailable -- chain may be incomplete)")
+    if index_unavailable:
+        lines.append("(temporal index unavailable -- supersession unknown; chain may be incomplete)")
     return "\n".join(lines)
 
 
