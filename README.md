@@ -58,6 +58,30 @@ fidelis mcp install --client codex
 fidelis mcp install
 ```
 
+For a client without a dedicated installer, add the following entry to its MCP
+configuration file (use the location and JSON structure required by that
+client):
+
+```json
+{
+  "mcpServers": {
+    "fidelis": {
+      "command": "/absolute/path/to/fidelis-venv/bin/fidelis",
+      "args": ["mcp", "serve"]
+    }
+  }
+}
+```
+
+Replace the command with the absolute path to `fidelis` in the environment
+where you installed the package (for the quickstart above,
+`/Users/YOUR_NAME/.venvs/fidelis/bin/fidelis` on macOS). The client must be
+able to execute that file. The MCP process connects to the running local
+`fidelis-server`; keep that service and its Ollama embedding backend available,
+as in the quickstart. If using a nondefault port, configure `FIDELIS_PORT` for
+both the service and the MCP process. Restart the client after changing its
+configuration.
+
 Restart the client and try: **“Use Fidelis to find my Atlas billing migration note. What must happen before we retry? Quote the relevant text.”**
 
 In 0.2.0, the client gets tools for recall, vector search, service health, and project orientation. The client decides when to call them. The [0.2.0 documentation](https://github.com/hermes-labs-ai/fidelis/blob/v0.2.0/README.md) covers other clients and uninstall commands.
