@@ -9,6 +9,8 @@ Historical benchmark scores are not evidence for the redesigned default path.
 
 # Unreleased
 
+- Add a [notebook](examples/when-retrieval-succeeds.ipynb) comparing note ranking
+  and answer selection in a saved memory-bench run with Fidelis 0.2.0.
 - Add read-only `fidelis mcp status` for all six supported clients, with
   registration states, next actions, and bounded native reads.
 - Add a Haystack example that prepares chat messages with the released Fidelis scaffold.
