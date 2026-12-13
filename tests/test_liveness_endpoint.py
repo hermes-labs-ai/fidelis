@@ -6,6 +6,7 @@ import io
 import json
 import threading
 import time
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from fidelis.server import make_handler
@@ -77,6 +78,53 @@ def test_health_does_not_wait_for_slow_readiness_refresh() -> None:
 
     assert elapsed < 0.2, f"health blocked on readiness probe for {elapsed:.3f}s"
     assert payload["status"] == "degraded"
+
+
+def test_optional_index_lag_does_not_block_health_or_readiness() -> None:
+    memory = MagicMock()
+    memory.vector_store.collection.count.return_value = 42
+    memory.embedding_model.embed.return_value = [0.0]
+    memory.vector_store.search.return_value = []
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_lag():
+        entered.set()
+        release.wait(timeout=3.0)
+        return SimpleNamespace(num_unindexed_ops=7)
+
+    memory.vector_store.collection.get_indexing_status.side_effect = slow_lag
+    handler_cls = _handler(memory)
+    received = []
+    request = threading.Thread(
+        target=lambda: received.append(_invoke_get(handler_cls, "/health")), daemon=True,
+    )
+    request.start()
+    try:
+        assert entered.wait(timeout=1.0)
+        request.join(timeout=1.0)
+        assert not request.is_alive()
+        assert received[0]["index_lag"] is None
+        deadline = time.monotonic() + 1.0
+        ready = _invoke_get(handler_cls, "/health")
+        while ready["status"] != "ok" and time.monotonic() < deadline:
+            time.sleep(0.01)
+            ready = _invoke_get(handler_cls, "/health")
+        assert ready["status"] == "ok"
+        assert ready["count"] == 42
+        assert ready["index_lag"] is None
+        assert memory.vector_store.collection.get_indexing_status.call_count == 1
+    finally:
+        release.set()
+        request.join(timeout=1.0)
+
+    deadline = time.monotonic() + 1.0
+    latest = _invoke_get(handler_cls, "/health")
+    while latest["index_lag"] is None and time.monotonic() < deadline:
+        time.sleep(0.01)
+        latest = _invoke_get(handler_cls, "/health")
+    assert latest["index_lag"] == 7
+    assert latest["status"] == "ok"
 
 
 def test_primed_health_cache_serves_last_deep_result_without_reprobing() -> None:

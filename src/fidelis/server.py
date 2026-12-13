@@ -51,11 +51,9 @@ import logging
 import math
 import time
 import os
-import sqlite3
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 
 from fidelis import __version__
 from fidelis.browse import get_record, recent_records, store_stats
@@ -162,6 +160,15 @@ def request_visibility(cfg: dict, as_of, *, include_ephemera: bool = False):
         )
 
     return accept
+
+
+def _historical_embedding_coverage(memory, cfg: dict, user_id: str) -> str:
+    index = passage_index(memory)
+    if index is not None and cfg.get("store_path"):
+        from fidelis.embedding_backfill import historical_embedding_coverage
+
+        return historical_embedding_coverage(cfg["store_path"], index, user_id)
+    return "legacy_unverified"
 
 
 def _dense_response_fields(memory, coverage) -> dict:
@@ -369,6 +376,17 @@ class _BoundedThreadingHTTPServer(ThreadingHTTPServer):
         finally:
             self._inflight.release()
 
+    def has_active_requests(self) -> bool:
+        """Check worker leases after the accept loop has stopped."""
+        acquired = 0
+        try:
+            while acquired < self._MAX_INFLIGHT and self._inflight.acquire(blocking=False):
+                acquired += 1
+            return acquired != self._MAX_INFLIGHT
+        finally:
+            if acquired:
+                self._inflight.release(acquired)
+
 
 class MemoryHolder:
     """Thread-safe, once-only, retry-on-failure lazy initializer for the mem0
@@ -512,48 +530,17 @@ def _bound_ollama_timeouts(memory: object, secs: float = 10.0) -> None:
             inner.timeout = httpx.Timeout(secs)
 
 
-def _chroma_index_lag(cfg: dict) -> int | None:
-    """Uncompacted WAL backlog for the configured collection's vector segment.
-
-    /health's "queued" only counts fidelis's own degrade queue (Ollama-down
-    fallback) and stayed 0 on 2026-07-22 while 100+ writes sat in chroma's
-    embeddings_queue awaiting the vector segment's threshold flush. Those
-    writes are already searchable — chroma serves WAL entries alongside the
-    HNSW segment, and that day's "fresh-write lag" traced to ranking, not
-    index visibility — so index_lag measures compaction debt, not a search
-    gap. Reads chroma's sqlite read-only: counts cfg["collection"]'s own WAL
-    rows (topic carries the collection id) past its VECTOR segment's applied
-    watermark. Both sides must be collection-filtered — a global MAX(seq_id)
-    minuend charges this collection for any later write to a sibling
-    collection, and reported the full ~103k WAL for a collection with no
-    watermark row. A missing watermark row means nothing applied yet: all of
-    the collection's queued rows count. None = unreadable store or unknown
-    collection (never fails the health check over it).
-    """
+def _chroma_index_lag(memory: object) -> int | None:
+    """Return native pending indexing operations when the backend exposes them."""
     try:
-        db = Path(cfg["store_path"]).expanduser() / "chroma.sqlite3"
-        if not db.exists():
-            return None
-        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=1.0)
-        try:
-            coll = con.execute(
-                "SELECT id FROM collections WHERE name = ?", (cfg["collection"],)
-            ).fetchone()
-            if coll is None:
-                return None
-            row = con.execute(
-                "SELECT COUNT(*) FROM embeddings_queue q"
-                " WHERE q.topic LIKE '%' || ?"
-                "   AND q.seq_id > COALESCE((SELECT m.seq_id FROM max_seq_id m"
-                "        JOIN segments s ON CAST(m.segment_id AS TEXT) = s.id"
-                "        WHERE s.scope = 'VECTOR' AND s.collection = ?), 0)",
-                (coll[0], coll[0]),
-            ).fetchone()
-            return int(row[0]) if row else None
-        finally:
-            con.close()
+        collection = memory.vector_store.collection
+        pending = collection.get_indexing_status().num_unindexed_ops
+        return pending if type(pending) is int and pending >= 0 else None
+    except (AttributeError, NotImplementedError):
+        # Local Chroma does not currently expose this optional metric.
+        return None
     except Exception:
-        logger.debug("health: chroma index-lag probe failed", exc_info=True)
+        logger.debug("health: Chroma index-lag probe failed", exc_info=True)
         return None
 
 
@@ -563,6 +550,7 @@ def _run_cogito_hermeneutics(
     """Run the integrated V0.4 read layer without corpus mutation."""
     with dense_coverage(
         request_visibility(cfg, as_of, include_ephemera=True),
+        historical_index=_historical_embedding_coverage(memory, cfg, cfg["user_id"]),
     ) as coverage:
         return _select_cogito_evidence(
             memory, cfg, data, as_of=as_of, historical=historical, coverage=coverage,
@@ -1011,6 +999,7 @@ def make_handler(memory: object, cfg: dict) -> type:
         "refresh_started_at": 0.0,
         "refresh_generation": 0,
     }
+    _index_lag_cache = {"value": None, "sampled_at": None, "running": False}
 
     def _search_canary() -> tuple[bool, str]:
         import time as _ct
@@ -1141,6 +1130,32 @@ def make_handler(memory: object, cfg: dict) -> type:
             )
         return result
 
+    def _refresh_index_lag() -> None:
+        pending = _chroma_index_lag(memory)
+        with _health_lock:
+            _index_lag_cache.update(value=pending, sampled_at=time.monotonic(), running=False)
+
+    def _cached_index_lag() -> int | None:
+        # The optional metric has its own single-flight worker. A backend
+        # blocked here cannot delay a response or invalidate readiness.
+        now = time.monotonic()
+        with _health_lock:
+            sampled_at = _index_lag_cache["sampled_at"]
+            if sampled_at is not None and now - sampled_at < _HEALTH_CACHE_TTL_SECS:
+                return _index_lag_cache["value"]
+            if _index_lag_cache["running"]:
+                return None
+            _index_lag_cache["running"] = True
+        try:
+            threading.Thread(
+                target=_refresh_index_lag, daemon=True, name="fidelis-index-lag",
+            ).start()
+        except RuntimeError:
+            with _health_lock:
+                _index_lag_cache.update(sampled_at=now, value=None, running=False)
+            logger.debug("health: could not start index-lag probe", exc_info=True)
+        return None
+
     class Handler(BaseHTTPRequestHandler):
         prime_health = staticmethod(_prime_health)
         invalidate_health_cache = staticmethod(_invalidate_health_cache)
@@ -1178,6 +1193,7 @@ def make_handler(memory: object, cfg: dict) -> type:
                     self._json({
                         "status": "degraded" if memory.last_error else "ok",
                         "count": -1, "queued": queued_count(),
+                        "index_lag": None,
                         "version": __version__, "store_loaded": False,
                         "calibrated": bool(cfg.get("vocab_map")),
                         "snapshot": _snapshot_path(cfg).exists(),
@@ -1214,7 +1230,7 @@ def make_handler(memory: object, cfg: dict) -> type:
                         "status": status,
                         "count": count,
                         "queued": queued_count(),
-                        "index_lag": _chroma_index_lag(cfg),
+                        "index_lag": _cached_index_lag(),
                         "probe_age_s": probe_age,
                         "probe_refreshing": refreshing,
                         "version": __version__,
@@ -1308,6 +1324,7 @@ def make_handler(memory: object, cfg: dict) -> type:
                     # text-match record scores 0.5878 vs unrelated at 1.07+).
                     with dense_coverage(
                         request_visibility(cfg, as_of),
+                        historical_index=_historical_embedding_coverage(memory, cfg, user_id),
                     ) as coverage:
                         raw = dense_search(
                             memory, text, user_id, max(overfetch(limit, as_of) * 4, 20),
@@ -1472,6 +1489,7 @@ def make_handler(memory: object, cfg: dict) -> type:
                         return records, retrieval_method
 
                     with dense_coverage(
+                        historical_index=_historical_embedding_coverage(memory, cfg, user_id),
                     ):
                         result = run_inquiry(
                             memory,
@@ -1514,6 +1532,7 @@ def make_handler(memory: object, cfg: dict) -> type:
                     # Over-fetch 3x for the ephemera filter, trim back to top_k.
                     with dense_coverage(
                         request_visibility(cfg, as_of),
+                        historical_index=_historical_embedding_coverage(memory, cfg, user_id),
                     ) as coverage:
                         memories, method = do_recall_hybrid(
                             memory, text, user_id=user_id, cfg=cfg,
@@ -1714,6 +1733,27 @@ def main():
     if args.port:
         cfg["port"] = args.port
 
+    if os.name != "posix":
+        _serve(cfg, args.host)
+        return
+
+    from fidelis.store_lease import StoreBusyError, store_lease
+
+    keep_lease = threading.Event()
+    try:
+        with store_lease(
+            cfg["store_path"], exclusive=True, create=True, retain_until_exit=keep_lease.is_set,
+        ) as store_path:
+            _serve({**cfg, "store_path": str(store_path)}, args.host, keep_lease=keep_lease)
+    except StoreBusyError as exc:
+        parser.exit(
+            1, f"fidelis-server: {exc}\n"
+            "Connect clients to the running server, finish offline maintenance, "
+            "or set COGITO_STORE_PATH to a separate store directory.\n",
+        )
+
+
+def _serve(cfg: dict, host: str, *, keep_lease: threading.Event | None = None) -> None:
     src = cfg.get("_config_file", "defaults + env")
     print(f"[cogito] Starting server v{__version__} (config: {src})", flush=True)
 
@@ -1775,19 +1815,14 @@ def main():
                 sleep_s = min(sleep_s * 2, MAX)
             stop_event.wait(sleep_s)
     replay_thread = threading.Thread(target=_replay_loop, daemon=True, name="fidelis-replay")
-    replay_thread.start()
 
     port = cfg["port"]
     handler = make_handler(memory, cfg)
-    httpd = _BoundedThreadingHTTPServer((args.host, port), handler)
+    httpd = _BoundedThreadingHTTPServer((host, port), handler)
 
-    # Graceful-shutdown signal handlers. SIGTERM is what launchd/systemd send
-    # on `launchctl bootout` or `systemctl stop`; SIGINT is Ctrl-C. We must
-    # call httpd.shutdown() (which returns once the serve loop has cleanly
-    # finished any in-flight requests) and then close the chromadb client so
-    # its SQLite WAL is checkpointed to disk. Without this, a hard OS reboot
-    # mid-write can leave the store in an inconsistent state — exactly the
-    # data-integrity hazard a memory product cannot afford.
+    # SIGTERM from a service manager and SIGINT from the terminal stop the
+    # accept loop. Store ownership continues while existing handlers or
+    # native Chroma cleanup can still use it.
     import signal
     _shutdown_done = threading.Event()
 
@@ -1801,35 +1836,30 @@ def main():
         # called from the same thread as serve_forever (deadlocks). Spawn it.
         threading.Thread(target=httpd.shutdown, daemon=True).start()
 
-    signal.signal(signal.SIGTERM, _shutdown)
-    signal.signal(signal.SIGINT, _shutdown)
-
-    print(f"[fidelis] Listening on {args.host}:{port}", flush=True)
     try:
+        signal.signal(signal.SIGTERM, _shutdown)
+        signal.signal(signal.SIGINT, _shutdown)
+        replay_thread.start()
+        print(f"[fidelis] Listening on {host}:{port}", flush=True)
         httpd.serve_forever()
     finally:
-        # Always-runs cleanup, even on unhandled exceptions. Closes the
-        # underlying chromadb client (and its SQLite handle) so any pending
-        # WAL frames are checkpointed before process exit.
+        # Stop accepting requests and give queue replay its shutdown window.
         stop_event.set()
-        replay_thread.join(timeout=5)
+        if replay_thread.ident is not None:
+            replay_thread.join(timeout=5)
         try:
             httpd.server_close()
         except Exception as e:  # noqa: silent — best-effort socket close
             logger.debug("httpd.server_close() raised: %s", e)
-        try:
-            # Only touch vector_store if Memory was actually constructed —
-            # a server that shuts down before ever handling a memory-backed
-            # request (e.g. the registry inspector's health-only probe) has
-            # nothing to checkpoint.
-            if memory.ready:
-                active_memory = memory.get()
-                client = getattr(active_memory.vector_store, "client", None)
-                if client is not None and hasattr(client, "_admin_client"):
-                    # chromadb PersistentClient — let GC trigger __del__ checkpoint
-                    pass
-        except Exception as e:  # noqa: silent — chromadb internals may shift across versions; fall back to GC
-            logger.debug("chromadb close hook raised: %s", e)
+        if keep_lease is not None and (
+            memory.ready
+            or memory.last_error is not None
+            or replay_thread.is_alive()
+            or httpd.has_active_requests()
+        ):
+            # A boot attempt may have opened Chroma even if setup failed.
+            # Keep the lease through native teardown and any daemon workers.
+            keep_lease.set()
         print("[fidelis] Stopped cleanly.", flush=True)
 
 
