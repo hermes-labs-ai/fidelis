@@ -43,3 +43,8 @@ The window diagnostic submits 55 distinct synthetic text inputs with Ollama trun
 The 512- and 384-character policies sometimes selected a span that included only part of the middle fact. Exact query terms distinguished the fixture records. The three paraphrases had no matching lexical terms under the diagnostic tokenizer.
 
 In a separate scratch observation on Chroma 1.5.9, 78 stored passage rows shared three distinct vectors. Exact cosine search ranked each suffix span first for its corresponding query. Chroma’s approximate query returned 77 rows even with a requested 150, omitting one winning span. An isolated index of the same vectors deduplicated within each parent returned all four rows and both winning spans. This result describes a concrete admission failure and recovery for the fixture.
+
+## Synthetic candidate follow-up
+
+The [follow-up replay](followup/README.md) includes exact and paraphrased
+queries, the model and source identities, and the measured fixture receipt.
