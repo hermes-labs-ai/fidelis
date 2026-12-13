@@ -112,6 +112,20 @@ jobs:
         run: |
           pip install --upgrade pip build
           python -m build
+      - name: Check wheel console launchers
+        run: |
+          python - <<'PY'
+          from importlib.metadata import distributions
+          from pathlib import Path
+
+          wheel, = Path("dist").glob("fidelis_memory-*.whl")
+          package, = distributions(path=[str(wheel)])
+          scripts = package.entry_points.select(group="console_scripts")
+          for name in ("fidelis", "fidelis-memory"):
+              targets = [entry.value for entry in scripts.select(name=name)]
+              if targets != ["fidelis.cli:main"]:
+                  raise SystemExit(f"{wheel.name}: unexpected {name} targets {targets}")
+          PY
       - name: Upload dist artifacts
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
