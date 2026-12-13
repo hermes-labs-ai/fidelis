@@ -10,6 +10,8 @@
 - Add offline, resumable embedding backfill and verify historical scope
   separately from query coverage. Each local store directory supports one
   writable Fidelis server at a time.
+- Bound decomposed and optional reranking work while retaining admitted
+  candidates and reporting partial coverage when a bound is reached.
 - Bind both host ports to loopback in the Docker Compose stack and pin the
   Python and Ollama images to multi-platform registry digests.
 - Verify the exact Git tag in the package build and reuse its immutable

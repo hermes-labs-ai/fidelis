@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import contextvars
 import json
 import logging
 import math
@@ -1365,37 +1366,44 @@ def make_handler(memory: object, cfg: dict) -> type:
                         self._json({"error": f"invalid as_of: {e}"}, 400)
                         return
                     degraded = False
-                    _fut = _RECALL_POOL.submit(
-                        do_recall, memory, text,
-                        user_id=user_id, cfg=cfg, limit=overfetch(limit, as_of), since=since,
-                    )
-                    try:
-                        memories, method = _fut.result(timeout=_decompose_timeout)
-                    except concurrent.futures.TimeoutError:
-                        # Decompose pipeline timed out — fall back to vector-only single query.
-                        logger.warning(
-                            "[fidelis] /recall decompose timeout (>%ss) for query '%s'; returning vector-only fallback",
-                            _decompose_timeout, text[:50],
+                    with dense_coverage(
+                        request_visibility(cfg, as_of),
+                        historical_index=_historical_embedding_coverage(memory, cfg, user_id),
+                    ) as coverage:
+                        _fut = _RECALL_POOL.submit(
+                            contextvars.copy_context().run, do_recall, memory, text,
+                            user_id=user_id, cfg=cfg, limit=overfetch(limit, as_of), since=since,
                         )
-                        raw = dense_search(memory, text, user_id, overfetch(limit, as_of)).hits
-                        memories = [
-                            {
-                                **_hit_id(r), **carry_payload(r.payload), **matched_fields(r),
-                                "text": (r.payload or {}).get("data", ""),
-                                "score": round(max(0.0, min(1.0, r.score or 0.0)), 3),
-                            }
-                            for r in raw
-                            if (r.payload or {}).get("data")
-                        ]
-                        method = "vector-only-fallback"
-                        degraded = True
+                        try:
+                            memories, method = _fut.result(timeout=_decompose_timeout)
+                        except concurrent.futures.TimeoutError:
+                            logger.warning(
+                                "[fidelis] /recall decompose timed out after %ss; "
+                                "returning vector-only fallback", _decompose_timeout,
+                            )
+                            note_dense_status("failed")
+                            raw = dense_search(memory, text, user_id, overfetch(limit, as_of)).hits
+                            memories = [
+                                {
+                                    **_hit_id(r), **carry_payload(r.payload), **matched_fields(r),
+                                    "text": (r.payload or {}).get("data", ""),
+                                    "score": round(max(0.0, min(1.0, r.score or 0.0)), 3),
+                                }
+                                for r in raw
+                                if (r.payload or {}).get("data")
+                            ]
+                            method = "vector-only-fallback"
+                            degraded = True
                     print(f"[cogito] /recall '{text[:50]}' → {len(memories)} results ({method})", flush=True)
                     memories = temporal_view(
                         filter_ephemera(memories, cfg), memory=memory,
                         index=temporal_index(), as_of=as_of,
                         historical=historical, limit=limit,
                     )
-                    resp: dict = {"memories": mark_superseded(memories, cfg), "method": method}
+                    resp: dict = {
+                        "memories": mark_superseded(memories, cfg), "method": method,
+                        **_dense_response_fields(memory, coverage),
+                    }
                     if degraded:
                         resp["degraded"] = True
                     self._json(resp)
@@ -1406,13 +1414,20 @@ def make_handler(memory: object, cfg: dict) -> type:
                         self._json({"memories": [], "method": "empty_query"})
                         return
                     limit = int(data.get("limit", cfg.get("recall_limit", 50)))
-                    memories, method = do_recall_b(
-                        memory, text, user_id=user_id, cfg=cfg,
-                        limit=limit,
-                    )
+                    with dense_coverage(
+                        request_visibility(cfg, None),
+                        historical_index=_historical_embedding_coverage(memory, cfg, user_id),
+                    ) as coverage:
+                        memories, method = do_recall_b(
+                            memory, text, user_id=user_id, cfg=cfg,
+                            limit=limit,
+                        )
                     memories = filter_ephemera(memories, cfg)
                     print(f"[cogito] /recall_b '{text[:50]}' → {len(memories)} results ({method})", flush=True)
-                    self._json({"memories": mark_superseded(memories, cfg), "method": method})
+                    self._json({
+                        "memories": mark_superseded(memories, cfg), "method": method,
+                        **_dense_response_fields(memory, coverage),
+                    })
 
                 elif self.path in ("/orient", "/cogito-hermeneutics"):
                     text = str(data.get("text") or "")

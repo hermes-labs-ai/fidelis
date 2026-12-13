@@ -54,6 +54,12 @@ from fidelis.embedding_windows import (
     configured_windows,
 )
 from fidelis.passage_index import dense_payload_allowed, matched_text, note_dense_status
+from fidelis.recall import (
+    _FILTER_PROMPT_BYTES,
+    _FilterContext,
+    _bounded_filter_context,
+    _merge_filter_results,
+)
 from fidelis.recall_b import (
     _build_subqueries,
     _candidate_key,
@@ -880,6 +886,14 @@ def _parse_indices_1based(raw: str, n_candidates: int) -> list[int] | None:
     return result if result else None
 
 
+def _rerank_prompt(query: str, candidates: list[dict], max_chars: int) -> _FilterContext:
+    return _bounded_filter_context(
+        _FILTER_SYSTEM, query, candidates,
+        "Rank the numbered candidates by relevance. Output JSON array.",
+        preview_chars=max_chars, max_bytes=_FILTER_PROMPT_BYTES,
+    )
+
+
 def _filter_rerank(
     query: str,
     candidates: list[dict],
@@ -904,21 +918,17 @@ def _filter_rerank(
     if len(top) <= 1:
         return candidates, "filter_skip"
 
-    lines = [
-        f"[{i+1}] {c['text'][:snippet_chars].replace(chr(10), ' ')}"
-        for i, c in enumerate(top)
-    ]
-    user_msg = (
-        f"Query: {query}\n\n"
-        f"Candidate memories:\n" + "\n".join(lines) + "\n\n"
-        f"Rank these {len(top)} candidates by relevance. Output JSON array."
-    )
+    context = _rerank_prompt(query, top, snippet_chars)
+    if context.message is None or len(context.slots) < 2:
+        return candidates, f"filter_{context.omission}"
+    shown = [top[slot] for slot in context.slots]
+    coverage = "|llm_snippets_partial" if context.excerpts_partial else ""
 
     body = _json.dumps({
         "model": model,
         "messages": [
             {"role": "system", "content": _FILTER_SYSTEM},
-            {"role": "user", "content": user_msg},
+            {"role": "user", "content": context.message},
         ],
         "temperature": 0,
         "max_tokens": 100,
@@ -940,21 +950,23 @@ def _filter_rerank(
         raw = data.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
     except urllib.error.URLError as e:
         reason = getattr(e, "reason", str(e))
-        return candidates, f"filter_unreachable:{reason}"
+        return candidates, f"filter_unreachable:{reason}{coverage}"
     except Exception as e:
-        return candidates, f"filter_error:{type(e).__name__}"
+        return candidates, f"filter_error:{type(e).__name__}{coverage}"
 
-    parsed = _parse_indices_1based(raw, len(top))
+    parsed = _parse_indices_1based(raw, len(shown))
     if parsed is None:
-        return candidates, "filter_parse_fail"
+        return candidates, f"filter_parse_fail{coverage}"
 
-    reranked_top = [top[i] for i in parsed]
+    reranked_top = [shown[i] for i in parsed]
     seen = set(parsed)
-    for i in range(len(top)):
+    for i in range(len(shown)):
         if i not in seen:
-            reranked_top.append(top[i])
+            reranked_top.append(shown[i])
 
-    return reranked_top + candidates[top_k:], "filter"
+    reranked = _merge_filter_results(top, context.slots, reranked_top)
+    coverage += context.coverage_tag(len(top))
+    return reranked + candidates[top_k:], f"filter{coverage}"
 
 
 # ---------------------------------------------------------------------------
@@ -992,21 +1004,17 @@ def _flagship_rerank(
     if len(top) <= 1:
         return candidates, "flagship_skip"
 
-    lines = [
-        f"[{i+1}] {c['text'][:_FLAGSHIP_SNIPPET_CHARS].replace(chr(10), ' ')}"
-        for i, c in enumerate(top)
-    ]
-    user_msg = (
-        f"Query: {query}\n\n"
-        f"Candidate memories:\n" + "\n".join(lines) + "\n\n"
-        f"Rank these {len(top)} candidates by relevance. Output JSON array."
-    )
+    context = _rerank_prompt(query, top, _FLAGSHIP_SNIPPET_CHARS)
+    if context.message is None or len(context.slots) < 2:
+        return candidates, f"flagship_{context.omission}"
+    shown = [top[slot] for slot in context.slots]
+    coverage = "|llm_snippets_partial" if context.excerpts_partial else ""
 
     body = _json.dumps({
         "model": model,
         "messages": [
             {"role": "system", "content": _FILTER_SYSTEM},
-            {"role": "user", "content": user_msg},
+            {"role": "user", "content": context.message},
         ],
         "temperature": 0,
         "max_tokens": 100,
@@ -1028,21 +1036,23 @@ def _flagship_rerank(
         raw = data.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
     except urllib.error.URLError as e:
         reason = getattr(e, "reason", str(e))
-        return candidates, f"flagship_unreachable:{reason}"
+        return candidates, f"flagship_unreachable:{reason}{coverage}"
     except Exception as e:
-        return candidates, f"flagship_error:{type(e).__name__}"
+        return candidates, f"flagship_error:{type(e).__name__}{coverage}"
 
-    parsed = _parse_indices_1based(raw, len(top))
+    parsed = _parse_indices_1based(raw, len(shown))
     if parsed is None:
-        return candidates, "flagship_parse_fail"
+        return candidates, f"flagship_parse_fail{coverage}"
 
-    reranked_top = [top[i] for i in parsed]
+    reranked_top = [shown[i] for i in parsed]
     seen = set(parsed)
-    for i in range(len(top)):
+    for i in range(len(shown)):
         if i not in seen:
-            reranked_top.append(top[i])
+            reranked_top.append(shown[i])
 
-    return reranked_top + candidates[top_k:], "flagship"
+    reranked = _merge_filter_results(top, context.slots, reranked_top)
+    coverage += context.coverage_tag(len(top))
+    return reranked + candidates[top_k:], f"flagship{coverage}"
 
 
 # ---------------------------------------------------------------------------

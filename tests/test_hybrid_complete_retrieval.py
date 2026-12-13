@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import io
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -170,6 +172,78 @@ def test_hybrid_honestly_falls_back_to_dense_candidates(
 
 
 @pytest.mark.parametrize(
+    ("reranker", "tier", "length"),
+    [(hybrid._filter_rerank, "filter", 500), (hybrid._flagship_rerank, "flagship", 2_000)],
+)
+def test_opt_in_reranker_receives_complete_offset_marked_evidence(
+    monkeypatch, reranker, tier, length,
+):
+    prefix = "EARLY CANONICAL TEXT " * 220
+    span = "Head of window. " + "x" * 1_015 + " The decision was conditional. " + "x" * 900
+    alternate = "An independent follow-up confirms the condition."
+    gap = " OUTSIDE MATCHED SPANS "
+    text = prefix + span + gap + alternate
+    first_end = len(prefix) + len(span)
+    candidates = [
+        {
+            "id": "late",
+            "text": text,
+            "matched_spans": [
+                {"start": len(prefix), "end": first_end, "text": span},
+                {"start": first_end + len(gap), "end": len(text), "text": alternate},
+            ],
+        },
+        {"id": "other", "text": "short record"},
+    ]
+
+    def transport(req, *, timeout):
+        prompt = json.loads(req.data)["messages"][1]["content"]
+        assert "EARLY CANONICAL TEXT" not in prompt and gap not in prompt
+        assert json.dumps(span, ensure_ascii=False) in prompt
+        assert json.dumps(alternate, ensure_ascii=False) in prompt
+        assert f"(chars {len(prefix)}:{first_end})" in prompt
+        assert f"(chars {first_end + len(gap)}:{len(text)})" in prompt
+        return io.BytesIO(b'{"choices":[{"message":{"content":"[2,1]"}}]}')
+
+    monkeypatch.setattr(hybrid.urllib.request, "urlopen", transport)
+    options = {"snippet_chars": length} if tier == "filter" else {}
+    hits, method = reranker(
+        "how many locations",
+        candidates,
+        {f"{tier}_endpoint": "http://unused.invalid", f"{tier}_model": "fixture"},
+        top_k=2,
+        **options,
+    )
+
+    assert method == f"{tier}|llm_snippets_partial"
+    assert hits == list(reversed(candidates))
+
+
+def test_hybrid_filter_keeps_local_order_when_complete_evidence_exceeds_prompt_budget(
+    monkeypatch,
+):
+    text = "🌲" * 500 + "The supporting outcome."
+    candidates = [
+        {"id": "match", "text": text, "matched_spans": [{"start": 0, "end": len(text), "text": text}]},
+        {"id": "other", "text": "Other evidence."},
+    ]
+
+    def no_transport(*args, **kwargs):
+        pytest.fail("A partial model request could hide the matched evidence")
+
+    monkeypatch.setattr(hybrid, "_FILTER_PROMPT_BYTES", 1024, raising=False)
+    monkeypatch.setattr(hybrid.urllib.request, "urlopen", no_transport)
+    hits, method = hybrid._filter_rerank(
+        "What was the outcome?", candidates,
+        {"filter_endpoint": "http://unused.invalid", "filter_model": "fixture"},
+        top_k=2, snippet_chars=500,
+    )
+
+    assert hits is candidates
+    assert method == "filter_evidence_budget"
+
+
+@pytest.mark.parametrize(
     ("ann_cap", "extra_eligible", "expected_count", "expected_coverage"),
     [(None, 0, 40, "complete"), (47, 0, 40, "complete"), (47, 90, 1, "partial")],
     ids=["ordinary-ann", "bounded-ann-underfill-recovery", "ann-underfill-over-exact-budget"],
@@ -316,6 +390,47 @@ def test_exact_lexical_admission_retains_a_supplementary_result_without_overridi
     assert len(pool) == len({item["id"] for item in pool}) == 6
 
 
+@pytest.mark.parametrize("tier", ["filter", "flagship"])
+def test_opt_in_hybrid_ranks_a_bounded_subset_and_leaves_unseen_slots(tier, monkeypatch):
+    monkeypatch.setattr(hybrid, "_FILTER_PROMPT_BYTES", 1_024)
+    long_text = "🌿" * 400 + "opaque retained match"
+    oversized = {
+        "id": "long", "text": long_text,
+        "matched_spans": [{"start": 0, "end": len(long_text), "text": long_text}],
+    }
+    records = [
+        {"id": "ordinary", "text": "A first ordinary record."},
+        oversized,
+        {"id": "relevant", "text": "Second short candidate."},
+        {"id": "tail", "text": "Outside configured rerank count."},
+    ]
+    calls = []
+
+    def transport(request, *, timeout):
+        calls.append(request.full_url)
+        body = json.loads(request.data)
+        assert body["max_tokens"] == 100
+        prompt = "".join(item["content"] for item in body["messages"])
+        assert len(prompt.encode()) <= 1_024
+        assert "[2] Second short candidate." in prompt
+        assert "opaque retained match" not in prompt
+        assert "Outside configured rerank count." not in prompt
+        return io.BytesIO(b'{"choices":[{"message":{"content":"[2,1]"}}]}')
+
+    monkeypatch.setattr(hybrid.urllib.request, "urlopen", transport)
+    cfg = {f"{tier}_endpoint": "http://unused.invalid", f"{tier}_model": "fixture"}
+    if tier == "filter":
+        hits, method = hybrid._filter_rerank(
+            "What was approved?", records, cfg, top_k=3, snippet_chars=500,
+        )
+    else:
+        hits, method = hybrid._flagship_rerank("What was approved?", records, cfg, top_k=3)
+
+    assert hits == [records[2], oversized, records[0], records[3]]
+    assert len(calls) == 1
+    assert method == f"{tier}|llm_candidates_partial:2/3"
+
+
 @pytest.mark.parametrize("limiter", ["characters", "nominal_windows"])
 def test_hybrid_reranks_other_records_when_a_parent_exceeds_its_budget(
     dense_pool, simple_rerank, monkeypatch, limiter,
@@ -366,6 +481,30 @@ def test_hybrid_recovers_short_parents_after_one_document_splits_past_budget(
     assert hits[1]["id"] == "target" and hits[1]["score"] == 1.0
     assert "|rerank_partial:2/3|" in method
     assert sum(asked) < 100
+
+
+def test_partial_filter_success_does_not_add_a_flagship_call_for_a_confident_rank(monkeypatch):
+    records = [
+        {"id": "first", "text": "First record."},
+        {"id": "second", "text": "Second record."},
+        {"id": "held", "text": "Unassessed record."},
+    ]
+    monkeypatch.setattr(
+        hybrid, "_hybrid_stage1", lambda *args, **kwargs: (records, [1.0, 0.5, 0.2], "fixture", {}),
+    )
+    monkeypatch.setattr(
+        hybrid, "_filter_rerank",
+        lambda *args, **kwargs: (records, "filter|llm_candidates_partial:2/3"),
+    )
+
+    def no_escalation(*args, **kwargs):
+        pytest.fail("A successful bounded filter does not justify another provider call")
+
+    monkeypatch.setattr(hybrid, "_flagship_rerank", no_escalation)
+    hits, method = hybrid.recall_hybrid(object(), "outcome", "field-notes", {}, tier="flagship")
+
+    assert hits == records
+    assert method == "fixture|filter|llm_candidates_partial:2/3"
 
 
 @pytest.mark.parametrize("limit", [1, 2])
