@@ -28,7 +28,7 @@ from fidelis.relation_envelope import (
     visible_payload_metadata,
 )
 
-from fidelis.degrade import _embed_bounded
+from fidelis.passage_index import dense_search, matched_fields
 
 
 # Words that don't contribute to retrieval; stripped before sub-query generation.
@@ -339,13 +339,9 @@ def _pool_search(
     """
     started = time.perf_counter()
     try:
-        qv = _embed_bounded(memory.embedding_model, query, memory_action="search")
-        raw = memory.vector_store.search(
-            query=query, vectors=[qv], top_k=top_k,
-            filters={"user_id": user_id},
-        )
+        search = dense_search(memory, query, user_id, top_k)
         results = []
-        for r in raw or []:
+        for r in search.hits or []:
             payload = dict(r.payload or {})
             text = payload.get("data", "")
             if not text:
@@ -359,6 +355,7 @@ def _pool_search(
             results.append({
                 "memory": text,
                 "id": str(record_id) if record_id else None,
+                **matched_fields(r),
                 "metadata": visible_payload_metadata(
                     payload,
                     enabled=relation_envelopes_enabled(),
@@ -389,7 +386,7 @@ def _pool_search(
                 )
             except Exception:
                 pass
-        return {"results": []}
+        return {"results": [], "retrieval_status": "failed"}
     if trace is not None:
         try:
             trace.event(
@@ -406,7 +403,10 @@ def _pool_search(
             )
         except Exception:
             pass
-    return {"results": results}
+    return {
+        "results": results,
+        "retrieval_status": "candidate_budget_exhausted" if search.limited else "ok",
+    }
 
 
 def recall_b(

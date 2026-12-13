@@ -78,7 +78,6 @@ from fidelis.cogito_hermeneutics import (
 )
 from fidelis.config import load, mem0_config
 from fidelis.degrade import (
-    _embed_bounded,
     configure_temporal,
     dead_count,
     queued_count,
@@ -87,6 +86,7 @@ from fidelis.degrade import (
     safe_add,
     temporal_index,
 )
+from fidelis.embedding_windows import configure_ollama_embeddings
 from fidelis.evidence_status import (
     SCHEMA_VERSION as EVIDENCE_SCHEMA_VERSION,
     build_evidence_envelope,
@@ -98,6 +98,13 @@ from fidelis.inquiry import (
     MAX_PASSES,
     POLICY_SCHEMA_VERSION,
     run_inquiry,
+)
+from fidelis.passage_index import (
+    configure_passage_index,
+    dense_coverage,
+    dense_search,
+    matched_fields,
+    passage_index,
 )
 from fidelis.recall import recall as do_recall
 from fidelis.recall_b import recall_b as do_recall_b
@@ -122,7 +129,7 @@ from fidelis.supersession import (
     mark_ephemera,
     mark_superseded,
 )
-from fidelis.temporal import format_instant
+from fidelis.temporal import format_instant, visible_as_of
 from fidelis.temporal_recall import carry_payload, overfetch, parse_as_of, temporal_view
 
 logger = logging.getLogger("cogito.server")
@@ -143,6 +150,19 @@ def _hit_id(hit) -> dict:
 def _temporal_request(data: dict):
     """(as_of, historical) from a recall body. ValueError on a bad ``as_of``."""
     return parse_as_of(data.get("as_of")), bool(data.get("historical", False))
+
+def request_visibility(cfg: dict, as_of, *, include_ephemera: bool = False):
+    """Apply visibility before dense candidate limits for the canonical parent."""
+    def accept(payload):
+        return visible_as_of(payload, as_of) and (
+            include_ephemera or bool(filter_ephemera([{"text": payload["data"]}], cfg))
+        )
+
+    return accept
+
+
+def _dense_response_fields(memory, coverage) -> dict:
+    return {"retrieval_coverage": coverage.public()} if passage_index(memory) is not None else {}
 
 _MAX_STORE_METADATA_BYTES = 16_384
 _MAX_RELATION_DECLARATIONS = 16
@@ -454,9 +474,13 @@ def _boot(cfg: dict) -> object:
     os.environ.setdefault("MEM0_TELEMETRY", "False")
 
     from mem0 import Memory  # type: ignore
+    from mem0.vector_stores.chroma import ChromaDB
 
     m = Memory.from_config(mem0_config(cfg))
     _bound_ollama_timeouts(m)
+    if isinstance(getattr(m, "vector_store", None), ChromaDB):
+        configure_ollama_embeddings(m.embedding_model)
+        configure_passage_index(m)
     return m
 
 
@@ -934,12 +958,11 @@ def make_handler(memory: object, cfg: dict) -> type:
         if now - _canary["ts"] < _CANARY_TTL_SECS:
             return _canary["ok"], _canary["err"]
         try:
-            qv = _embed_bounded(memory.embedding_model, "health canary", memory_action="search")  # type: ignore
-            memory.vector_store.search(  # type: ignore
-                query="health canary", vectors=[qv], top_k=1,
-                filters={"user_id": user_id},
+            search = dense_search(memory, "health canary", user_id, 1)
+            _canary.update(
+                ts=now, ok=not search.canonical_incompatible,
+                err="canonical_embedding_incompatible" if search.canonical_incompatible else "",
             )
-            _canary.update(ts=now, ok=True, err="")
         except Exception:
             logger.exception("health: canary search failed")
             _canary.update(ts=now, ok=False, err="search_failing")
@@ -1223,16 +1246,15 @@ def make_handler(memory: object, cfg: dict) -> type:
                     # Verified empirically — same query, when we go directly to
                     # vector_store.search, returns proper distances (the actual
                     # text-match record scores 0.5878 vs unrelated at 1.07+).
-                    qv = _embed_bounded(memory.embedding_model, text, memory_action="search")  # type: ignore
-                    # Over-fetch 4x so ephemera filtering (50.5% of the store,
-                    # measured 2026-07-18) doesn't starve the response.
-                    raw = memory.vector_store.search(  # type: ignore
-                        query=text, vectors=[qv], top_k=max(overfetch(limit, as_of) * 4, 20),
-                        filters={"user_id": user_id},
-                    )
+                    with dense_coverage(
+                        request_visibility(cfg, as_of),
+                    ) as coverage:
+                        raw = dense_search(
+                            memory, text, user_id, max(overfetch(limit, as_of) * 4, 20),
+                        ).hits
                     memories = [
                         {
-                            **_hit_id(r), **carry_payload(r.payload),
+                            **_hit_id(r), **carry_payload(r.payload), **matched_fields(r),
                             "text": (r.payload or {}).get("data", ""),
                             # mem0 2.x already returns a similarity, 1/(1+distance), in (0, 1];
                             # larger = closer. Clamp only; do not re-derive it from a distance.
@@ -1248,7 +1270,10 @@ def make_handler(memory: object, cfg: dict) -> type:
                         index=temporal_index(), as_of=as_of,
                         historical=historical, limit=limit,
                     )
-                    self._json({"memories": mark_superseded(memories, cfg)})
+                    self._json({
+                        "memories": mark_superseded(memories, cfg),
+                        **_dense_response_fields(memory, coverage),
+                    })
 
                 elif self.path == "/recall":
                     text = data.get("text", "")
@@ -1271,20 +1296,14 @@ def make_handler(memory: object, cfg: dict) -> type:
                         memories, method = _fut.result(timeout=_decompose_timeout)
                     except concurrent.futures.TimeoutError:
                         # Decompose pipeline timed out — fall back to vector-only single query.
-                        # Bypass mem0.Memory.search wrapper (broken score_and_rank in 2.0.0
-                        # returns score=1.0 for all results); call vector_store.search directly.
                         logger.warning(
                             "[fidelis] /recall decompose timeout (>%ss) for query '%s'; returning vector-only fallback",
                             _decompose_timeout, text[:50],
                         )
-                        qv = memory.embedding_model.embed(text, memory_action="search")
-                        raw = memory.vector_store.search(
-                            query=text, vectors=[qv], top_k=overfetch(limit, as_of),
-                            filters={"user_id": user_id},
-                        )
+                        raw = dense_search(memory, text, user_id, overfetch(limit, as_of)).hits
                         memories = [
                             {
-                                **_hit_id(r), **carry_payload(r.payload),
+                                **_hit_id(r), **carry_payload(r.payload), **matched_fields(r),
                                 "text": (r.payload or {}).get("data", ""),
                                 "score": round(max(0.0, min(1.0, r.score or 0.0)), 3),
                             }
@@ -1548,6 +1567,8 @@ def make_handler(memory: object, cfg: dict) -> type:
                             # writes as successful extraction.
                             resp["degraded"] = result["degraded"]
                             resp["id"] = result.get("id")
+                        if "embedding_coverage" in result:
+                            resp["embedding_coverage"] = result["embedding_coverage"]
                         self._json(resp)
 
                 elif self.path == "/get":

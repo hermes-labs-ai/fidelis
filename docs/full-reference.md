@@ -173,6 +173,19 @@ Legacy optional filter/flagship tiers can call configured model endpoints. They
 are not the default MCP modes. Historical benchmarks of those pipelines must
 not be attributed to the redesigned fast path. Full QA evaluation is deferred.
 
+## Direct retrieval coverage
+
+`query_coverage` describes the bounded searches and ranking for the current
+request. `historical_index` separately reports evidence for passage coverage
+in the active embedding revision. `aggregate_coverage` is partial when a
+completed query uses an unverified or partial historical index. Existing
+records and records indexed with a prior model revision can have unverified
+passage coverage. Get-by-ID returns the canonical text.
+
+`passage_search` reports unavailable derived passage vectors separately from
+the results of canonical and lexical search. `embedding_coverage` on a
+strictly embedded write describes that record at write time.
+
 ## Local configuration and boundaries
 
 Environment variables override file configuration. `fidelis-server --config PATH`
