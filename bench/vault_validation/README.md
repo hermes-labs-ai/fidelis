@@ -124,7 +124,14 @@ Use the owner's original `episodes.jsonl` and `questions_frozen.json` in a fresh
   --questions-sha256 "$OWNER_QUESTIONS_SHA256"
 ~~~
 
-The verifier checks both input hashes, writes covering every episode, all 42 answers and one real grade bound to each answer. Attach reader and judge versions, candidate identity, embedding settings, retrieval depth, reader budget and override or retry receipts to the aggregate result. The pinned adapter checks the final live record count after ingestion and rechecks it at ask. Runtime provenance comes from the recorded commands and run metadata.
+The verifier checks both input hashes, writes covering every episode, all 42 answers and one real grade bound to each answer. Use the pinned upstream bake-off analyzer for the score. It uses full and half credit across 37 answerable questions, reports the five abstentions separately and applies any recorded hand overrides. The verifier reports raw label counts and coverage. Attach reader and judge versions, candidate identity, embedding settings, retrieval depth, reader budget and override or retry receipts to the aggregate result. The pinned adapter checks the final live record count after ingestion and rechecks it at ask. Runtime provenance comes from the recorded commands and run metadata.
+
+~~~sh
+(
+  cd "$VAULT"
+  "$RELEASE_PY" -m bakeoff.analyze
+) > "$BAKEOFF_DIR/owner-analysis.log"
+~~~
 
 ## Validate public LongMemEval-S results
 

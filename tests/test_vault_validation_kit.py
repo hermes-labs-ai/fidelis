@@ -300,3 +300,24 @@ def test_candidate_waits_only_for_in_progress_health(monkeypatch):
     monkeypatch.setattr(client, "request", lambda path: pending)
     with pytest.raises(ValueError, match="did not settle"):
         candidate.wait_for_health(client, "candidate", timeout=0)
+
+
+def test_owner_validation_leaves_scoring_and_abstentions_to_upstream(sample, monkeypatch):
+    run, corpus_sha, _ = sample
+    episodes, questions = validate.check_corpus(run, corpus_sha, None)
+    questions["P01"]["category"] = "abstain"
+    path = run / "results/judged.jsonl"
+    grades = list(validate.read_rows(path))
+    for grade in grades:
+        grade["why"] = "real judge"
+        if grade["qid"] == "P01":
+            grade["category"] = "abstain"
+            grade["label"] = "missed"
+    write_rows(path, grades)
+    monkeypatch.setattr(validate, "check_corpus", lambda *args: (episodes, questions))
+
+    evidence = validate.check_bakeoff(run, "fidelis", corpus_sha, "owner-receipt", "0.3.0rc1")
+    assert evidence["answerable_reader_grades"] == 7
+    assert evidence["abstention_reader_grades"] == 1
+    assert evidence["raw_label_counts"] == {"correct": 7, "missed": 1}
+    assert "qa_percent" not in evidence

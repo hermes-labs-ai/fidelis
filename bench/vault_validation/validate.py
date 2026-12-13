@@ -136,6 +136,9 @@ def check_corpus(run: Path, corpus_sha: str, questions_sha: str | None):
         (len(episodes), len(questions)) == ((10, 8) if sample else (375, 42)),
         "episode or question count differs from the selected frozen corpus",
     )
+    if not sample:
+        abstentions = sum(q["category"] == "abstain" for q in questions.values())
+        require(abstentions == 5, "expected five abstention questions in the original corpus")
     return episodes, questions
 
 
@@ -212,9 +215,10 @@ def check_bakeoff(
         )
         evidence["synthetic_control_passed"] = True
     else:
-        evidence["label_counts"] = dict(counts)
-        points = counts["correct"] + counts["correct_abstain"] + counts["partial"] / 2
-        evidence["qa_percent"] = round(100 * points / len(grades), 1)
+        abstentions = sum(q["category"] == "abstain" for q in questions.values())
+        evidence["answerable_reader_grades"] = len(grades) - abstentions
+        evidence["abstention_reader_grades"] = abstentions
+        evidence["raw_label_counts"] = dict(counts)
     return evidence
 
 
