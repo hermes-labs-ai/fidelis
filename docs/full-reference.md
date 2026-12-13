@@ -141,6 +141,10 @@ Exactly six tools are exposed: `fidelis_recall`, `fidelis_store`,
 - Recall requires `query`, defaults to `limit:5`, and accepts `mode:"fast"` or
   `mode:"thorough"`. Fast calls `/query`; thorough calls `/recall_hybrid` with
   `tier:"zero_llm"`. It does not silently escalate to a generative model.
+  If the rendered recall exceeds 64 KiB, the tool returns an exact matching
+  excerpt with its character offset and record ID where available. A clipped
+  record without a matched span is labeled as a record prefix. Use
+  `fidelis_get` with the ID for the full verbatim record.
 - Store accepts `text` and optional temporal/source metadata.
 - Correct takes the old `id` and replacement `text`. Already-superseded IDs are
   refused unless the caller explicitly chooses `force:true`.
@@ -159,6 +163,31 @@ The default MCP path is a bounded vector search, followed by temporal/status
 handling. It uses the local `nomic-embed-text` model; zero-LLM means no generative
 model, not an absence of learned embeddings or local compute.
 
+Long records use overlapping strict embedding windows. Search groups matching
+windows by record ID and returns canonical text and provenance. When present,
+`matched_spans` give the exact source text and zero-based, end-exclusive Unicode
+character offsets into that record.
+
+Persistent local stores also use an exact lexical candidate search when the
+requested namespace's sidecar is available. This includes short-only
+namespaces and applies across embedding revisions. The private SQLite sidecar
+lives inside the store directory and has one file per canonical collection
+and namespace. It holds record IDs, source digests, offsets, and salted
+digests of normalized terms and adjacent terms. Include it in the store
+backup and protect it like other derived memory data.
+
+Normal writes, including replayed writes, commit the canonical record and
+its dense retrieval coverage before attempting lexical postings. A lexical
+failure leaves the write usable through dense retrieval and records a
+namespace-scoped gap for later repair. A private journal records pending
+lexical work before a canonical mutation. An interruption leaves a detectable
+gap even when the lexical database can still be read. The journal contains
+no record text or IDs. Backfill populates postings while
+checking strict windows for older records. Its embedding checkpoint tracks
+vector coverage independently of the lexical files. Search validates the
+returned offsets and source digest against the canonical record before
+using a lexical hit.
+
 Thorough retrieval assembles candidates using multiple dense subqueries and,
 with the `hybrid` extra, applies BM25 within that candidate pool. It merges
 rankings through reciprocal rank fusion; BM25 does not independently search
@@ -173,18 +202,34 @@ Legacy optional filter/flagship tiers can call configured model endpoints. They
 are not the default MCP modes. Historical benchmarks of those pipelines must
 not be attributed to the redesigned fast path. Full QA evaluation is deferred.
 
-## Direct retrieval coverage
+## Retrieval coverage
 
-`query_coverage` describes the bounded searches and ranking for the current
-request. `historical_index` separately reports evidence for passage coverage
-in the active embedding revision. `aggregate_coverage` is partial when a
-completed query uses an unverified or partial historical index. Existing
-records and records indexed with a prior model revision can have unverified
-passage coverage. Get-by-ID returns the canonical text.
+JSON recall responses may include a `retrieval_coverage` object. Coverage
+describes the current bounded operation and the evidence for historical passage
+coverage in the active embedding revision.
 
-`passage_search` reports unavailable derived passage vectors separately from
-the results of canonical and lexical search. `embedding_coverage` on a
-strictly embedded write describes that record at write time.
+| Field | Values and interpretation |
+| --- | --- |
+| `query_coverage` | `complete` means the planned searches and ranking completed within bounds. `partial` indicates a limit or degraded step. `failed` means candidate search failed. `not_run` indicates no search ran. |
+| `aggregate_coverage` | Combines query execution with the history proof. An unverified or partial historical scope makes an otherwise complete query partial overall. |
+| `candidate_search` | `ok`, `candidate_budget_exhausted`, `failed`, or `not_run`. |
+| `rerank` | `ok`, `partial`, `failed`, or `not_run`. |
+| `failed_probes` | Number of candidate probes that failed. |
+| `historical_index` | `legacy_unverified` for a namespace without current historical proof. |
+| `canonical_embedding` | `available` or `incompatible`. An incompatible legacy vector index can still supply canonical records by ID while partial retrieval uses eligible passage vectors and scoped lexical postings. |
+| `passage_search` | `available`, `unavailable`, or `not_run`. If the passage index is unavailable, available canonical and lexical hits remain eligible and query coverage is partial. |
+| `sparse_search` | `ok`, `incomplete`, `budget_exhausted`, `failed`, or `not_run` for exact lexical candidate search. `incomplete` records a write or cleanup gap. A gap, failure or budget limit makes query coverage partial. |
+
+A complete bounded search may return zero hits. Treat returned evidence as
+selected material and use its provenance and temporal status to assess it. MCP
+recall reports search failures as tool errors and surfaces partial coverage
+in its text. Structured inquiries can report `retrieval_unavailable` or
+`retrieval_incomplete`.
+
+A write with `embedding_coverage: "verified_at_write"` covered that record
+with strict embeddings for the active revision. A verified retry with the
+same ID refreshes its passage index and preserves its canonical record and
+vector.
 
 ## Local configuration and boundaries
 

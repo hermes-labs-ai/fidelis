@@ -169,7 +169,7 @@ def harness(tmp_path, monkeypatch):
         degrade.configure_temporal(None)
 
 
-@pytest.mark.parametrize("endpoint", ["/query"])
+@pytest.mark.parametrize("endpoint", ["/query", "/recall_hybrid"])
 def test_semantic_recall_recovers_distinct_late_evidence_once(harness, endpoint):
     cave_text = (
         PREFIX
@@ -258,7 +258,7 @@ def test_seeded_marker_positions_preserve_canonical_unicode(harness):
         assert hits[0]["text"].encode("utf-8") == text.encode("utf-8")
 
 
-@pytest.mark.parametrize("endpoint", ["/query"])
+@pytest.mark.parametrize("endpoint", ["/query", "/recall_hybrid"])
 def test_temporal_filters_use_canonical_long_records(harness, endpoint):
     first = harness.store(PREFIX + CAVE_EVIDENCE, source=SOURCE, valid_from="2020-01-02")
     second_text = PREFIX + CAVE_EVIDENCE + " The protected habitat now includes nearby springs."

@@ -100,10 +100,12 @@ from fidelis.inquiry import (
     run_inquiry,
 )
 from fidelis.passage_index import (
+    DenseCoverage,
     configure_passage_index,
     dense_coverage,
     dense_search,
     matched_fields,
+    note_dense_status,
     passage_index,
 )
 from fidelis.recall import recall as do_recall
@@ -150,6 +152,7 @@ def _hit_id(hit) -> dict:
 def _temporal_request(data: dict):
     """(as_of, historical) from a recall body. ValueError on a bad ``as_of``."""
     return parse_as_of(data.get("as_of")), bool(data.get("historical", False))
+
 
 def request_visibility(cfg: dict, as_of, *, include_ephemera: bool = False):
     """Apply visibility before dense candidate limits for the canonical parent."""
@@ -474,11 +477,16 @@ def _boot(cfg: dict) -> object:
     os.environ.setdefault("MEM0_TELEMETRY", "False")
 
     from mem0 import Memory  # type: ignore
-    from mem0.vector_stores.chroma import ChromaDB
 
     m = Memory.from_config(mem0_config(cfg))
     _bound_ollama_timeouts(m)
-    if isinstance(getattr(m, "vector_store", None), ChromaDB):
+    store = getattr(m, "vector_store", None)
+    if store is None:
+        return m
+
+    from mem0.vector_stores.chroma import ChromaDB
+
+    if isinstance(store, ChromaDB):
         configure_ollama_embeddings(m.embedding_model)
         configure_passage_index(m)
     return m
@@ -549,8 +557,21 @@ def _chroma_index_lag(cfg: dict) -> int | None:
         return None
 
 
-def _run_cogito_hermeneutics(memory: object, cfg: dict, data: dict) -> dict:
+def _run_cogito_hermeneutics(
+    memory: object, cfg: dict, data: dict, *, as_of=None, historical: bool = False,
+) -> dict:
     """Run the integrated V0.4 read layer without corpus mutation."""
+    with dense_coverage(
+        request_visibility(cfg, as_of, include_ephemera=True),
+    ) as coverage:
+        return _select_cogito_evidence(
+            memory, cfg, data, as_of=as_of, historical=historical, coverage=coverage,
+        )
+
+
+def _select_cogito_evidence(
+    memory: object, cfg: dict, data: dict, *, as_of, historical: bool, coverage: DenseCoverage,
+) -> dict:
     text = str(data.get("text") or "")
     limit = max(1, min(int(data.get("limit", 5)), 50))
     automatic = bool(data.get("automatic", True))
@@ -601,6 +622,36 @@ def _run_cogito_hermeneutics(memory: object, cfg: dict, data: dict) -> dict:
             return result
 
     def _finalize(result: dict) -> dict:
+        records = result.get("records", [])
+        if records:
+            records = temporal_view(
+                records, memory=memory, index=temporal_index(), as_of=as_of,
+                historical=historical or plan.mode == "timeline",
+            )
+            result["memories"] = result["records"] = records
+            result["shown_count"] = len(records)
+            if not records:
+                result["retrieval_status"] = "no_supported_result_in_bounded_window"
+        outcome = coverage.public()
+        result["retrieval_coverage"] = outcome
+        if not records and outcome["candidate_search"] == "candidate_budget_exhausted":
+            result["retrieval_status"] = "incomplete_evidence"
+        if source_health and source_health[0]["state"] == "healthy" and (
+            outcome["failed_probes"]
+            or outcome["rerank"] in {"failed", "partial"}
+            or outcome["canonical_embedding"] == "incompatible"
+            or outcome["passage_search"] == "unavailable"
+            or outcome["sparse_search"] in {"failed", "incomplete"}
+        ):
+            source_health[0].update({
+                "state": "error" if outcome["query_coverage"] == "failed" else "degraded_fallback",
+                "failure_class": "DenseRetrievalIncomplete",
+                "authority_limitation": "Some planned evidence retrieval did not complete.",
+            })
+        if any(
+            item["state"] in {"error", "unavailable", "degraded_fallback"} for item in source_health
+        ):
+            result["retrieval_status"] = "degraded_evidence"
         traced = _with_trace(result)
         if not status_enabled:
             return traced
@@ -685,6 +736,7 @@ def _run_cogito_hermeneutics(memory: object, cfg: dict, data: dict) -> dict:
             **recall_kwargs,
         )
     except Exception as exc:
+        note_dense_status("failed")
         if trace is not None:
             trace.event(
                 "hybrid_retrieval",
@@ -720,6 +772,7 @@ def _run_cogito_hermeneutics(memory: object, cfg: dict, data: dict) -> dict:
                     candidate_count=len(candidates),
                 )
         except Exception as fallback_exc:
+            note_dense_status("failed")
             source_health[0] = {
                 "source": "atomic_memory",
                 "requested_path": "recall_hybrid",
@@ -804,6 +857,7 @@ def _run_cogito_hermeneutics(memory: object, cfg: dict, data: dict) -> dict:
             )
             method = f"{method}|refined_once:{second_method}"
         except Exception as exc:
+            note_dense_status("failed")
             logger.warning(
                 "[fidelis] bounded refinement failed: %s",
                 type(exc).__name__,
@@ -858,6 +912,12 @@ def _run_cogito_hermeneutics(memory: object, cfg: dict, data: dict) -> dict:
                 source_kind="codex_task_history",
             )
 
+    if as_of is not None:
+        candidates = [
+            candidate for candidate in candidates
+            if visible_as_of(candidate, as_of)
+            and visible_as_of(candidate.get("metadata"), as_of)
+        ]
     candidates = mark_ephemera(candidates, cfg)
     candidates = mark_superseded(candidates, cfg)
     final_query = refined_query or first_query
@@ -1347,17 +1407,9 @@ def make_handler(memory: object, cfg: dict) -> type:
                     except ValueError as e:
                         self._json({"error": f"invalid as_of: {e}"}, 400)
                         return
-                    result = _run_cogito_hermeneutics(memory, cfg, data)
-                    if isinstance(result.get("memories"), list):
-                        # Timeline plans own their chronological order; every
-                        # other mode gets current-first within the relevant set.
-                        timeline = (result.get("plan") or {}).get("mode") == "timeline"
-                        result["memories"] = temporal_view(
-                            result["memories"], memory=memory,
-                            index=temporal_index(), as_of=as_of,
-                            historical=historical or timeline,
-                        )
-                        result["shown_count"] = len(result["memories"])
+                    result = _run_cogito_hermeneutics(
+                        memory, cfg, data, as_of=as_of, historical=historical,
+                    )
                     print(
                         f"[fidelis] /orient '{text[:50]}' mode={result['plan']['mode']} "
                         f"→ {result['shown_count']} results ({result['method']})",
@@ -1419,15 +1471,17 @@ def make_handler(memory: object, cfg: dict) -> type:
                         records = mark_superseded(records, cfg)
                         return records, retrieval_method
 
-                    result = run_inquiry(
-                        memory,
-                        cfg,
-                        query,
-                        policy=policy,
-                        include_trace=include_trace,
-                        overrides=overrides,
-                        retriever=inquiry_retriever,
-                    )
+                    with dense_coverage(
+                    ):
+                        result = run_inquiry(
+                            memory,
+                            cfg,
+                            query,
+                            policy=policy,
+                            include_trace=include_trace,
+                            overrides=overrides,
+                            retriever=inquiry_retriever,
+                        )
                     print(
                         f"[fidelis] /inquire '{query[:50]}' "
                         f"operation={result['ask']['operation']} "
@@ -1446,9 +1500,9 @@ def make_handler(memory: object, cfg: dict) -> type:
                     if not text or len(text.strip()) < 3:
                         self._json({"memories": [], "method": "empty_query"})
                         return
-                    limit = int(data.get("limit", cfg.get("recall_limit", 50)))
-                    tier = data.get("tier", "zero_llm")
                     top_k = int(data.get("top_k", 5))
+                    limit = int(data.get("limit", max(cfg.get("recall_limit", 50), top_k)))
+                    tier = data.get("tier", "zero_llm")
                     if tier not in ("zero_llm", "filter", "flagship"):
                         self._json({"error": f"invalid tier: {tier}"}, 400)
                         return
@@ -1458,17 +1512,24 @@ def make_handler(memory: object, cfg: dict) -> type:
                         self._json({"error": f"invalid as_of: {e}"}, 400)
                         return
                     # Over-fetch 3x for the ephemera filter, trim back to top_k.
-                    memories, method = do_recall_hybrid(
-                        memory, text, user_id=user_id, cfg=cfg,
-                        limit=limit, tier=tier, top_k=max(overfetch(top_k, as_of) * 3, 15),
-                    )
+                    with dense_coverage(
+                        request_visibility(cfg, as_of),
+                    ) as coverage:
+                        memories, method = do_recall_hybrid(
+                            memory, text, user_id=user_id, cfg=cfg,
+                            limit=limit, tier=tier, top_k=max(overfetch(top_k, as_of) * 3, 15),
+                            temporal_limit=top_k,
+                        )
                     memories = temporal_view(
                         filter_ephemera(memories, cfg), memory=memory,
                         index=temporal_index(), as_of=as_of,
-                        historical=historical, limit=top_k,
+                        historical=historical, limit=min(limit, top_k),
                     )
                     print(f"[cogito] /recall_hybrid '{text[:50]}' tier={tier} → {len(memories)} results ({method})", flush=True)
-                    self._json({"memories": mark_superseded(memories, cfg), "method": method})
+                    self._json({
+                        "memories": mark_superseded(memories, cfg), "method": method,
+                        **_dense_response_fields(memory, coverage),
+                    })
 
                 elif self.path == "/store":
                     # Verbatim write — agent decides content, no extraction LLM.

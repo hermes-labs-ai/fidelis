@@ -44,8 +44,16 @@ import json as _json
 import os
 import urllib.error
 import urllib.request
-from typing import Any
+from typing import Any, Callable
 
+from fidelis.embedding_windows import (
+    EmbeddingWindowLimit,
+    OllamaWindows,
+    Window,
+    _initial_spans,
+    configured_windows,
+)
+from fidelis.passage_index import dense_payload_allowed, matched_text, note_dense_status
 from fidelis.recall_b import (
     _build_subqueries,
     _candidate_key,
@@ -62,6 +70,20 @@ from fidelis.relation_envelope import (
 # Constants (mirrored from longmemeval_combined_pipeline_flagship.py)
 # ---------------------------------------------------------------------------
 _RRF_K = 60
+_RRF_DEPTH = 20
+_POOL_OVERSAMPLE = 3
+_MAX_OVERSAMPLED_POOL = 100
+# Larger explicitly requested result sets can use half the document-window
+# budget before any candidate is split into further windows.
+_MAX_REQUESTED_POOL = 256
+_MAX_QUERY_CHARS = 96_000
+_MAX_DOCUMENT_CHARS = 1_048_576
+_MAX_QUERY_WINDOWS = 256
+_MAX_DOCUMENT_WINDOWS = 512
+_MAX_DOCUMENT_ITEM_CHARS = _MAX_DOCUMENT_CHARS // 2
+_MAX_DOCUMENT_ITEM_WINDOWS = _MAX_DOCUMENT_WINDOWS // 2
+_MAX_RERANK_RECOVERY_DOCUMENTS = 32
+_MAX_WINDOW_PAIRS = 32_768
 # Cosine weight blends RRF rank with direct cosine similarity. 0.7 matched
 # the LongMemEval benchmark. On production ``mem0`` stores the best setting
 # depends on corpus density — override via cfg["hybrid_cosine_weight"] or
@@ -181,31 +203,182 @@ def _bm25_search(index, query: str, k: int) -> list[tuple[int, float]]:
 # ---------------------------------------------------------------------------
 # Prefixed embeddings (nomic convention)
 # ---------------------------------------------------------------------------
-def _embed_prefixed(texts: list[str], cfg: dict[str, Any]) -> list[list[float]] | None:
-    """Call Ollama /api/embed with texts already wrapped in their prefix."""
-    url = cfg.get("ollama_url", "http://localhost:11434")
+def _embed_prefixed(
+    texts: list[str], cfg: dict[str, Any], *, prefix: str, max_windows: int,
+) -> list[list[Window]]:
+    """Use strict windowing for standalone callers without a configured client."""
+    from ollama import Client
+
+    client = Client(host=cfg.get("ollama_url", "http://localhost:11434"), timeout=30)
     model = cfg.get("embed_model", _EMBED_MODEL)
-    sanitized = [t[:2000] if t.strip() else "empty" for t in texts]
-    try:
-        body = _json.dumps({"model": model, "input": sanitized}).encode()
-        req = urllib.request.Request(
-            f"{url}/api/embed", data=body,
-            headers={"Content-Type": "application/json"}, method="POST",
+    return OllamaWindows(client, model, model_revision="standalone").embed_many(
+        texts, prefix=prefix, max_windows=max_windows,
+    )
+
+
+def _embed_docs(texts: list[str], cfg: dict[str, Any]) -> list[list[Window]]:
+    return _embed_prefixed(texts, cfg, prefix=_DOC_PREFIX, max_windows=_MAX_DOCUMENT_WINDOWS)
+
+
+def _embed_queries(texts: list[str], cfg: dict[str, Any]) -> list[list[Window]]:
+    return _embed_prefixed(texts, cfg, prefix=_QUERY_PREFIX, max_windows=_MAX_QUERY_WINDOWS)
+
+
+def _window_groups(embedded, texts: list[str]) -> list[list[Window]]:
+    if not embedded or len(embedded) != len(texts) or not all(embedded):
+        raise ValueError("Embedding groups are unavailable")
+    # A standalone embedder can supply one vector per text.
+    return [
+        group if isinstance(group[0], Window) else [Window(0, len(text), group)]
+        for group, text in zip(embedded, texts)
+    ]
+
+
+class _RerankBudgetExhausted(Exception):
+    """The full prefixed rerank would exceed the per-request work budget."""
+
+
+def _document_slots(docs: list[str], window_budget: int) -> list[tuple[int, int]]:
+    """Bound nominal work before an unusually large parent reaches the embedder."""
+    characters = _MAX_DOCUMENT_CHARS
+    slots = []
+    for index, text in enumerate(docs):
+        if len(text) > min(characters, _MAX_DOCUMENT_ITEM_CHARS):
+            continue
+        estimate = sum(1 for _ in _initial_spans(text))
+        if estimate > min(window_budget, _MAX_DOCUMENT_ITEM_WINDOWS):
+            continue
+        slots.append((index, estimate))
+        characters -= len(text)
+        window_budget -= estimate
+    return slots
+
+
+def _recover_document_windows(
+    docs: list[str],
+    slots: list[tuple[int, int]],
+    embed: Callable[[list[str], int], list[list[Window]]],
+    limit: int,
+) -> list[list[Window]]:
+    """Spend one bounded retry budget on small records after unexpected splits."""
+    groups: list[list[Window]] = [[] for _ in docs]
+    remaining = limit
+    ordered = sorted(slots, key=lambda slot: len(docs[slot[0]]))
+    for index, estimate in ordered[:_MAX_RERANK_RECOVERY_DOCUMENTS]:
+        allowance = min(remaining, _MAX_DOCUMENT_ITEM_WINDOWS, max(8, 4 * estimate))
+        if allowance < 1:
+            break
+        try:
+            [group] = embed([docs[index]], allowance)
+        except EmbeddingWindowLimit:
+            remaining -= allowance
+            continue
+        remaining -= len(group)
+        if len(group) <= allowance:
+            groups[index] = group
+    return groups
+
+
+def _rerank_windows(
+    memory: Any, docs: list[str], queries: list[str], cfg: dict[str, Any],
+) -> tuple[list[list[Window]], list[list[Window]]]:
+    # The original query is also the first probe for typical requests.
+    unique_queries = list(dict.fromkeys(queries))
+    max_document_chars = min(_MAX_DOCUMENT_CHARS, _MAX_DOCUMENT_ITEM_CHARS)
+    if (
+        sum(map(len, unique_queries)) > _MAX_QUERY_CHARS
+        or not any(len(doc) <= max_document_chars for doc in docs)
+    ):
+        raise _RerankBudgetExhausted
+
+    windows = configured_windows(memory) if getattr(memory, "embedding_model", None) else None
+    if windows is None:
+        query_groups = _window_groups(_embed_queries(unique_queries, cfg), unique_queries)
+    else:
+        query_groups = windows.embed_many(
+            unique_queries, prefix=_QUERY_PREFIX, max_windows=_MAX_QUERY_WINDOWS,
         )
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            data = _json.loads(resp.read())
-        vecs = data.get("embeddings", [])
-        return vecs if len(vecs) == len(texts) else None
-    except Exception:
-        return None
+    query_count = sum(map(len, query_groups))
+    if query_count > _MAX_QUERY_WINDOWS:
+        raise _RerankBudgetExhausted
+    document_limit = min(_MAX_DOCUMENT_WINDOWS, _MAX_WINDOW_PAIRS // query_count)
+    slots = _document_slots(docs, document_limit)
+    if not slots:
+        raise _RerankBudgetExhausted
+
+    def embed(selected: list[str], limit: int) -> list[list[Window]]:
+        if windows is None:
+            return _window_groups(_embed_docs(selected, cfg), selected)
+        return windows.embed_many(selected, prefix=_DOC_PREFIX, max_windows=limit)
+
+    selected = [docs[index] for index, _ in slots]
+    try:
+        embedded = embed(selected, document_limit)
+    except EmbeddingWindowLimit:
+        doc_groups = _recover_document_windows(docs, slots, embed, document_limit)
+    else:
+        doc_groups = [[] for _ in docs]
+        remaining = document_limit
+        for (index, _), group in zip(slots, embedded):
+            if len(group) <= min(remaining, _MAX_DOCUMENT_ITEM_WINDOWS):
+                doc_groups[index] = group
+                remaining -= len(group)
+    if not any(doc_groups):
+        raise _RerankBudgetExhausted
+
+    by_query = dict(zip(unique_queries, query_groups))
+    query_groups = [by_query[query] for query in queries]
+    if len({len(window.vector) for group in query_groups + doc_groups for window in group}) != 1:
+        raise ValueError("Query and document embedding dimensions differ")
+    return doc_groups, query_groups
 
 
-def _embed_docs(texts: list[str], cfg: dict[str, Any]) -> list[list[float]] | None:
-    return _embed_prefixed([_DOC_PREFIX + t for t in texts], cfg)
+def _best_match(query_windows: list[Window], doc_windows: list[Window]) -> tuple[float, Window]:
+    return max(
+        (
+            (_cosine_sim(query.vector, document.vector), document)
+            for document in doc_windows
+            for query in query_windows
+        ),
+        key=lambda match: match[0],
+    )
 
 
-def _embed_queries(texts: list[str], cfg: dict[str, Any]) -> list[list[float]] | None:
-    return _embed_prefixed([_QUERY_PREFIX + t for t in texts], cfg)
+def _lexical_span(candidate: dict) -> dict | None:
+    """An independently retrieved, exact span with conservative lexical admission."""
+    return next(
+        (span for span in candidate.get("matched_spans", []) if span.get("source") == "lexical"),
+        None,
+    )
+
+
+def _span_location(span: dict) -> tuple[int, int]:
+    return span["start"], span["end"]
+
+
+def _prefer_span(candidate: dict, span: dict) -> None:
+    location = _span_location(span)
+    candidate["matched_spans"] = [
+        span,
+        *(
+            existing for existing in candidate.get("matched_spans", [])
+            if _span_location(existing) != location
+        ),
+    ]
+
+
+def _bound_pool(pool: list[dict], runs: list[list[str]], pool_size: int) -> list[dict]:
+    if len(pool) <= pool_size:
+        return pool
+    scores: dict[str, float] = {}
+    for run in runs:
+        for rank, key in enumerate(run, 1):
+            scores[key] = scores.get(key, 0.0) + 1.0 / (_RRF_K + rank)
+    return sorted(
+        pool,
+        key=lambda item: (_lexical_span(item) is not None, scores[_candidate_key(item)]),
+        reverse=True,
+    )[:pool_size]
 
 
 # ---------------------------------------------------------------------------
@@ -220,7 +393,7 @@ def _admit_declared_relation_links(
     evidence_needs: tuple[str, ...] | list[str],
     admission_paths: dict[str, list[str]],
     trace: Any | None = None,
-) -> tuple[list[dict], int]:
+) -> tuple[list[dict], int, dict[str, str]]:
     """Admit explicit raw-record links inside the canonical bounded pool.
 
     This is a by-ID continuation from already-admitted records, not an
@@ -232,9 +405,10 @@ def _admit_declared_relation_links(
     needs = {str(value) for value in evidence_needs}
     bounded = list(pool[:pool_size])
     if not {"prior", "current"}.issubset(needs) or not bounded:
-        return bounded, 0
+        return bounded, 0, {}
 
-    existing = {_candidate_key(candidate) for candidate in bounded}
+    existing = {_candidate_key(candidate): candidate for candidate in bounded}
+    known_pairs: dict[str, str] = {}
     protected_sources: set[str] = set()
     pending: list[tuple[str, dict]] = []
     for candidate in list(bounded):
@@ -252,33 +426,35 @@ def _admit_declared_relation_links(
         if not linked_ids:
             continue
         for target_id in linked_ids:
-            if target_id in existing:
-                continue
-            try:
-                raw = memory.vector_store.get(target_id)
-                payload = dict(getattr(raw, "payload", None) or {})
-            except Exception:
-                continue
-            if str(payload.get("user_id") or "") != str(user_id):
-                continue
-            text = str(payload.get("data") or "")
-            if not text:
-                continue
-            linked = {
-                "id": str(
-                    getattr(raw, "id", None)
-                    or payload.get("record_id")
-                    or target_id
-                ),
-                "text": text,
-                # Stage 1 recomputes canonical cosine/fusion scores below.
-                "score": 0.0,
-                "metadata": {
-                    key: value
-                    for key, value in payload.items()
-                    if key != "data"
-                },
-            }
+            linked = existing.get(target_id)
+            if linked is None:
+                try:
+                    raw = memory.vector_store.get(target_id)
+                    payload = dict(getattr(raw, "payload", None) or {})
+                except Exception:
+                    continue
+                if (
+                    str(payload.get("user_id") or "") != str(user_id)
+                    or not dense_payload_allowed(payload)
+                ):
+                    continue
+                text = str(payload.get("data") or "")
+                if not text:
+                    continue
+                linked = {
+                    "id": str(
+                        getattr(raw, "id", None)
+                        or payload.get("record_id")
+                        or target_id
+                    ),
+                    "text": text,
+                    "score": 0.0,
+                    "metadata": {
+                        key: value
+                        for key, value in payload.items()
+                        if key != "data"
+                    },
+                }
             target_validated = validated_envelope_for_candidate(linked)
             if not target_validated or target_validated[0] != target_id:
                 continue
@@ -295,9 +471,11 @@ def _admit_declared_relation_links(
                 "may_support_current",
             }.issubset(roles):
                 continue
+            known_pairs.setdefault(target_id, source_id)
             protected_sources.add(source_id)
-            pending.append((source_id, linked))
-            existing.add(target_id)
+            if target_id not in existing:
+                pending.append((source_id, linked))
+                existing[target_id] = linked
 
     admitted = 0
     protected_targets: set[str] = set()
@@ -335,7 +513,56 @@ def _admit_declared_relation_links(
             )
         except Exception:
             pass
-    return bounded, admitted
+    bounded_keys = {_candidate_key(candidate) for candidate in bounded}
+    pairs = {
+        target: source for target, source in known_pairs.items()
+        if target in bounded_keys and source in bounded_keys
+    }
+    return bounded, admitted, pairs
+
+
+def _select_results(
+    ranked: list[dict],
+    limit: int,
+    declared_pairs: dict[str, str],
+    *,
+    retain_pool: bool,
+    pinned_admissions: set[str],
+) -> list[dict]:
+    """Retain comparative links and one exact match beside the relevance ranking."""
+    selected = ranked[:limit]
+    if limit < 2:
+        return ranked if retain_pool else selected
+    selected_keys = {_candidate_key(candidate) for candidate in selected}
+    pairs = {target: source for target, source in declared_pairs.items() if source in selected_keys}
+    protected = set(pairs) | set(pairs.values()) | pinned_admissions
+    extra = [candidate for candidate in ranked[limit:] if _candidate_key(candidate) in pairs]
+    if not any(_lexical_span(candidate) for candidate in selected + extra):
+        exact = next((item for item in ranked[limit:] if _lexical_span(item)), None)
+        if exact is not None:
+            extra.append(exact)
+    for candidate in extra:
+        replacement = next(
+            (
+                index for index in reversed(range(len(selected)))
+                if _candidate_key(selected[index]) not in protected
+            ),
+            None,
+        )
+        if replacement is None:
+            break
+        if any(_candidate_key(item) in pinned_admissions for item in selected[replacement + 1:]):
+            selected[replacement] = candidate
+        else:
+            selected.pop(replacement)
+            selected.append(candidate)
+        protected.add(_candidate_key(candidate))
+    if retain_pool:
+        selected_keys = {_candidate_key(candidate) for candidate in selected}
+        selected.extend(
+            candidate for candidate in ranked if _candidate_key(candidate) not in selected_keys
+        )
+    return selected
 
 
 def _hybrid_stage1(
@@ -346,74 +573,96 @@ def _hybrid_stage1(
     pool_size: int,
     trace: Any | None = None,
     evidence_needs: tuple[str, ...] | list[str] = (),
-) -> tuple[list[dict], list[float], str]:
+) -> tuple[list[dict], list[float | None], str, dict[str, str]]:
     """Stage 1 hybrid retrieval over the existing mem0 store.
 
     Strategy:
-      1. Pull a broad candidate pool via mem0.search() across sub-queries (reuses
-         recall_b's decomposition logic so vocab_map still applies).
+      1. Search parent and passage vectors across decomposed queries and build
+         a bounded, deduplicated candidate pool.
       2. Build an in-memory BM25 index over the candidate texts.
-      3. For each sub-query, take dense-cosine top-k and BM25 top-k on the
-         candidate pool. Fuse with RRF across all runs.
-      4. Blend RRF with cosine similarity against the prefixed original query.
+      3. For each sub-query, fuse dense-cosine and BM25 rankings with RRF.
+      4. Blend RRF with the best prefixed query-window and record-window cosine.
 
-    Returns (ranked_candidates, ranked_scores, method).
+    Returns ranked candidates, fused scores, the method tag and valid comparison pairs.
+    Unassessed parents retain their admission slots and have no fused score.
     """
     vocab_map: dict[str, list[str]] = cfg.get("vocab_map") or {}
     subqueries, expanded = _build_subqueries(query, vocab_map if vocab_map else None)
 
-    # --- Build candidate pool from mem0 (same as recall_b) ---
-    per_query_limit = min(pool_size, 20)
-    seen_keys: set[str] = set()
-    pool: list[dict] = []
+    # --- Build the candidate pool independently of the returned result count ---
+    by_key: dict[str, dict] = {}
     admission_paths: dict[str, list[str]] = {}
+    coverage_tags: dict[str, None] = {}
     # Per-sub-query ranked lists, for RRF downstream (by stable record key).
     runs_by_key: list[list[str]] = []
     for probe_index, sq in enumerate(subqueries):
-        # _pool_search bypasses mem0.Memory.search()'s broken score_and_rank
-        # (mem0 2.0.x returns score=1.0 / mis-ordered results — see
-        # recall_b._pool_search docstring). Fixed 2026-07-20 alongside recall_b;
-        # this is what let hybrid's fusion actually beat vector-only /query.
+        # Share strict query windows, passage deduplication, and visibility
+        # checks with the direct retrieval path.
         probe_id = (
             trace.probe_id(sq, probe_index)
             if trace is not None
             else None
         )
         if trace is None:
-            raw = _pool_search(memory, sq, user_id, per_query_limit)
+            raw = _pool_search(memory, sq, user_id, pool_size)
         else:
             raw = _pool_search(
                 memory,
                 sq,
                 user_id,
-                per_query_limit,
+                pool_size,
                 trace=trace,
                 probe_id=probe_id,
             )
+        retrieval_status = raw.get("retrieval_status")
+        if retrieval_status and retrieval_status != "ok":
+            coverage_tags[f"dense_{retrieval_status}"] = None
         run_keys: list[str] = []
+        run_seen: set[str] = set()
         for r in raw.get("results", []):
             text = r.get("memory", "")
             if not text:
                 continue
             candidate = {"text": text, "score": round(r.get("score", 9999), 3)}
-            for field in ("id", "metadata", "source_pointer", "created_at", "recorded_at"):
+            for field in (
+                "id", "metadata", "source_pointer", "created_at", "recorded_at",
+                "matched_spans", "score_source",
+            ):
                 if r.get(field) is not None:
                     candidate[field] = r[field]
             key = _candidate_key(candidate)
+            spans = candidate.get("matched_spans", [])
+            exact = _lexical_span(candidate)
+            if spans:
+                candidate["matched_spans"] = list(spans)
+            if exact:
+                _prefer_span(candidate, exact)
+            incumbent = by_key.setdefault(key, candidate)
+            if incumbent["text"] == text:
+                if exact and not _lexical_span(incumbent):
+                    _prefer_span(incumbent, exact)
+                if incumbent.get("score_source") == "lexical" and not candidate.get("score_source"):
+                    incumbent["score"] = candidate["score"]
+                    incumbent.pop("score_source")
+            if key in run_seen:
+                continue
+            run_seen.add(key)
             run_keys.append(key)
             if probe_id is not None:
                 admission_paths.setdefault(key, []).append(probe_id)
-            if key not in seen_keys:
-                seen_keys.add(key)
-                pool.append(candidate)
         if run_keys:
             runs_by_key.append(run_keys)
 
+    pool = list(by_key.values())
+    if len(pool) > pool_size:
+        coverage_tags["candidate_budget_exhausted"] = None
+        note_dense_status("candidate_budget_exhausted")
+    coverage_tag = "".join(f"|{tag}" for tag in coverage_tags)
     if trace is not None:
         try:
             trace.event(
                 "pool_construction",
-                "ok" if pool else "empty",
+                "partial" if coverage_tags else ("ok" if pool else "empty"),
                 unique_count=len(pool),
                 pool_limit=pool_size,
                 saturated=len(pool) >= pool_size,
@@ -423,13 +672,12 @@ def _hybrid_stage1(
             pass
 
     if not pool:
-        return [], [], "no_candidates"
+        return [], [], f"no_candidates{coverage_tag}", {}
 
-    # Cap the dense union, then use explicit raw-record links to reserve space
-    # inside the same budget when the planner declared a comparative need.
-    pool, linked_admitted = _admit_declared_relation_links(
+    # Rank a saturated union using all probes before reserving room for links.
+    pool, linked_admitted, declared_pairs = _admit_declared_relation_links(
         memory,
-        pool,
+        _bound_pool(pool, runs_by_key, pool_size),
         user_id=user_id,
         pool_size=pool_size,
         evidence_needs=evidence_needs,
@@ -437,44 +685,73 @@ def _hybrid_stage1(
         trace=trace,
     )
     pool_texts = [c["text"] for c in pool]
+    if any(_lexical_span(item) for item in pool):
+        coverage_tag += "|lexical_exact"
 
     # --- Prefixed embeddings ---
-    doc_vecs = _embed_docs(pool_texts, cfg)
-    q_vecs = _embed_queries([query] + subqueries[:MAX_SUBQUERIES], cfg)
-
-    # If embeddings failed, fall back to mem0 order (graceful)
-    if doc_vecs is None or q_vecs is None:
+    try:
+        doc_vectors, query_vectors = _rerank_windows(
+            memory, pool_texts, [query] + subqueries[:MAX_SUBQUERIES], cfg,
+        )
+    except Exception as exc:
+        budget_exhausted = isinstance(exc, (_RerankBudgetExhausted, EmbeddingWindowLimit))
+        note_dense_status("rerank_partial" if budget_exhausted else "rerank_failed")
         if trace is not None:
             try:
                 trace.event(
                     "hybrid_embeddings",
-                    "error",
+                    "partial" if budget_exhausted else "error",
                     candidate_count=len(pool),
-                    failure_class="embedding_result_unavailable",
+                    failure_class="window_budget" if budget_exhausted else type(exc).__name__,
                     fallback_path="pool_order",
                 )
             except Exception:
                 pass
         link_tag = f"_links{linked_admitted}" if linked_admitted else ""
-        method = (
-            f"hybrid_fallback_no_embed_{len(runs_by_key)}{link_tag}"
-        )
-        return pool, [1.0] * len(pool), method
+        reason = "rerank_budget" if budget_exhausted else "no_embed"
+        method = f"hybrid_fallback_{reason}_{len(runs_by_key)}{link_tag}{coverage_tag}"
+        return pool, [None] * len(pool), method, declared_pairs
+    scored_slots = [i for i, group in enumerate(doc_vectors) if group]
+    partial_rerank = len(scored_slots) < len(pool)
+    note_dense_status("rerank_partial" if partial_rerank else "rerank_ok")
+    if partial_rerank:
+        coverage_tag += f"|rerank_partial:{len(scored_slots)}/{len(pool)}"
+        for item, group in zip(pool, doc_vectors):
+            if not group:
+                item.setdefault("score_source", "admission")
     if trace is not None:
         try:
             trace.event(
                 "hybrid_embeddings",
-                "ok",
+                "partial" if partial_rerank else "ok",
                 candidate_count=len(pool),
+                returned_count=len(scored_slots),
+                fallback_path="admission_rank" if partial_rerank else None,
             )
         except Exception:
             pass
 
-    query_vec = q_vecs[0]
-    sq_vecs = q_vecs[1:]
+    matches = {
+        i: _best_match(query_vectors[0], doc_vectors[i])
+        for i in scored_slots
+    }
+    for i, (score, window) in matches.items():
+        item = pool[i]
+        item["score"] = round(score, 4)
+        item.pop("score_source", None)
+        if len(doc_vectors[i]) > 1:
+            span = {
+                "start": window.start,
+                "end": window.end,
+                "text": item["text"][window.start:window.end],
+            }
+            spans = item.setdefault("matched_spans", [])
+            if all(_span_location(existing) != (window.start, window.end) for existing in spans):
+                spans.append(span)
 
-    # --- BM25 index on the candidate pool ---
-    bm25 = _bm25_index(pool_texts) if _bm25_available() else None
+    # Admission still contributes votes for unscored parents. Limit the BM25
+    # corpus to the same bounded documents as the prefixed reranker.
+    bm25 = _bm25_index([matched_text(pool[i]) for i in scored_slots]) if _bm25_available() else None
     if trace is not None:
         try:
             trace.event(
@@ -490,9 +767,12 @@ def _hybrid_stage1(
     runs: list[list[int]] = []
 
     # Run 1 per sub-query: dense cosine top-k
-    k = min(20, len(pool))
-    for sv in sq_vecs:
-        scored = [(i, _cosine_sim(sv, dv)) for i, dv in enumerate(doc_vecs)]
+    k = min(_RRF_DEPTH, len(scored_slots))
+    for probe, probe_windows in zip(subqueries, query_vectors[1:]):
+        probe_matches = matches if probe == query else {
+            i: _best_match(probe_windows, doc_vectors[i]) for i in scored_slots
+        }
+        scored = [(i, score) for i, (score, _) in probe_matches.items()]
         scored.sort(key=lambda x: x[1], reverse=True)
         runs.append([i for i, _ in scored[:k]])
 
@@ -500,12 +780,12 @@ def _hybrid_stage1(
     if bm25 is not None:
         for sq in subqueries:
             bm25_hits = _bm25_search(bm25, sq, k)
-            runs.append([i for i, _ in bm25_hits])
+            runs.append([scored_slots[i] for i, _ in bm25_hits])
 
-    # Run: mem0's own ranking (per sub-query, mapped back to pool indices)
+    # Run: shared candidate admission (per sub-query, mapped back to pool indices)
     key_to_idx = {_candidate_key(item): i for i, item in enumerate(pool)}
     for run_keys in runs_by_key:
-        runs.append([key_to_idx[key] for key in run_keys if key in key_to_idx])
+        runs.append([key_to_idx[key] for key in run_keys[:_RRF_DEPTH] if key in key_to_idx])
 
     # --- RRF merge ---
     rrf: dict[int, float] = {}
@@ -514,23 +794,23 @@ def _hybrid_stage1(
             rrf[idx] = rrf.get(idx, 0.0) + 1.0 / (_RRF_K + rank)
 
     # Blend with cosine to original query
-    cosine_scores = {i: _cosine_sim(query_vec, doc_vecs[i]) for i in range(len(pool))}
+    cosine_scores = {i: score for i, (score, _) in matches.items()}
     rrf_max = max(rrf.values()) if rrf else 1.0
     cosine_weight = float(cfg.get("hybrid_cosine_weight", _COSINE_WEIGHT))
 
-    blended: list[tuple[int, float]] = []
-    for i in range(len(pool)):
+    blended = []
+    for i in scored_slots:
         rrf_n = rrf.get(i, 0.0) / rrf_max if rrf_max > 0 else 0.0
-        cos = cosine_scores.get(i, 0.0)
-        blended.append((i, (1.0 - cosine_weight) * rrf_n + cosine_weight * cos))
+        score = (1.0 - cosine_weight) * rrf_n + cosine_weight * cosine_scores[i]
+        blended.append((i, score))
 
-    blended.sort(key=lambda x: x[1], reverse=True)
-    ranked = [pool[i] for i, _ in blended]
-    scores = [s for _, s in blended]
-
-    # Annotate scores with cosine (more interpretable than blended)
-    for item, idx_and_score in zip(ranked, blended):
-        item["score"] = round(cosine_scores.get(idx_and_score[0], 0.0), 4)
+    blended.sort(key=lambda item: item[1], reverse=True)
+    reranked = iter(blended)
+    # An unassessed parent keeps its admission position. Only measured
+    # parents compete for the other positions.
+    order = [next(reranked) if i in cosine_scores else (i, None) for i in range(len(pool))]
+    ranked = [pool[i] for i, _ in order]
+    scores = [score for _, score in order]
 
     if trace is not None:
         try:
@@ -540,20 +820,21 @@ def _hybrid_stage1(
                         "candidate_key": _candidate_key(item),
                         "final_rank": rank,
                         "fused_score": fused_score,
-                        "vector_cosine": cosine_scores.get(pool_index, 0.0),
+                        "vector_cosine": cosine_scores[pool_index],
                         "admission_probe_ids": admission_paths.get(
                             _candidate_key(item), []
                         ),
                     }
                     for rank, (item, (pool_index, fused_score)) in enumerate(
-                        zip(ranked, blended),
+                        zip(ranked, order),
                         1,
                     )
+                    if pool_index in cosine_scores
                 ]
             )
             trace.event(
                 "hybrid_ranking",
-                "ok",
+                "partial" if partial_rerank else "ok",
                 run_count=len(runs),
                 candidate_count=len(ranked),
             )
@@ -563,8 +844,8 @@ def _hybrid_stage1(
     suffix = "_v" if expanded else ""
     bm_tag = "_bm25" if bm25 is not None else "_nobm25"
     link_tag = f"_links{linked_admitted}" if linked_admitted else ""
-    method = f"hybrid_{len(runs)}{bm_tag}{suffix}{link_tag}"
-    return ranked, scores, method
+    method = f"hybrid_{len(runs)}{bm_tag}{suffix}{link_tag}{coverage_tag}"
+    return ranked, scores, method, declared_pairs
 
 
 # ---------------------------------------------------------------------------
@@ -777,6 +1058,8 @@ def recall_hybrid(
     top_k: int | None = None,
     trace: Any | None = None,
     evidence_needs: tuple[str, ...] | list[str] = (),
+    *,
+    temporal_limit: int | None = None,
 ) -> tuple[list[dict], str]:
     """BM25 + dense + RRF hybrid recall with optional tiered LLM escalation.
 
@@ -808,8 +1091,12 @@ def recall_hybrid(
           * ``"flagship"``  — + flagship rerank on low-confidence cases when
                               a flagship endpoint is configured.
     top_k:
-        Number of top candidates shown to the reranker (default 5). The rest
-        of the pool keeps its Stage 1 order after the reranked block.
+        Number of top candidates shown to the reranker (default 5, up to the
+        result limit). The rest of the pool keeps its Stage 1 order.
+    temporal_limit:
+        Internal response size for callers applying temporal visibility. A
+        supplied size retains the ranked pool so temporal ordering can use a
+        superseder already retrieved beyond the response window.
 
     Returns
     -------
@@ -822,10 +1109,14 @@ def recall_hybrid(
     Example
     -------
     >>> from fidelis.config import load, mem0_config
+    >>> from fidelis.embedding_windows import configure_ollama_embeddings
+    >>> from fidelis.passage_index import configure_passage_index
     >>> from fidelis.recall_hybrid import recall_hybrid
     >>> from mem0 import Memory
     >>> cfg = load()
     >>> mem = Memory.from_config(mem0_config(cfg))
+    >>> _ = configure_ollama_embeddings(mem.embedding_model)
+    >>> _ = configure_passage_index(mem)
     >>> hits, method = recall_hybrid(
     ...     mem, "auth architecture decisions",
     ...     user_id=cfg["user_id"], cfg=cfg, tier="filter",
@@ -834,20 +1125,48 @@ def recall_hybrid(
     ...     print(h["text"][:80])
     """
     limit = limit or cfg.get("recall_limit", 50)
-    top_k = top_k or _DEFAULT_FILTER_TOP_K
+    if limit < 1:
+        return [], "no_candidates"
+    top_k = min(top_k or _DEFAULT_FILTER_TOP_K, limit)
+
+    # Oversample ordinary requests while allowing explicit deeper result limits.
+    oversampled_pool = min(
+        _MAX_OVERSAMPLED_POOL,
+        max(_POOL_OVERSAMPLE * limit, cfg.get("recall_limit", 50)),
+    )
+    pool_size = min(max(limit, oversampled_pool), _MAX_REQUESTED_POOL)
 
     # --- Stage 1: hybrid retrieval ---
-    ranked, scores, s1_method = _hybrid_stage1(
+    ranked, scores, s1_method, declared_pairs = _hybrid_stage1(
         memory,
         query,
         user_id,
         cfg,
-        pool_size=min(limit, 100),
+        pool_size=pool_size,
         trace=trace,
         evidence_needs=evidence_needs,
     )
+    if limit > pool_size and len(ranked) == pool_size:
+        note_dense_status("candidate_budget_exhausted")
+        s1_method += "|result_budget_exhausted"
     if not ranked:
         return [], s1_method
+
+    selected_limit = limit if temporal_limit is None else max(0, min(limit, temporal_limit))
+
+    pinned_admissions = set()
+    if any(score is not None for score in scores):
+        pinned_admissions = {
+            _candidate_key(candidate)
+            for candidate, score in zip(ranked, scores)
+            if score is None
+        }
+
+    def select(candidates: list[dict]) -> list[dict]:
+        return _select_results(
+            candidates, selected_limit, declared_pairs, retain_pool=temporal_limit is not None,
+            pinned_admissions=pinned_admissions,
+        )
 
     # --- Router (matches the flagship benchmark pipeline) ---
     route = classify_query(query)
@@ -856,12 +1175,12 @@ def recall_hybrid(
         # Zero-LLM or skip route: Stage 1 order is authoritative. The skip
         # route empirically hurts when reranked (assistant-reference queries).
         method = f"{s1_method}|{'skip_route' if route == 'skip' else 'zero_llm'}"
-        return ranked[:limit], method
+        return select(ranked), method
 
     # --- Confidence gap (top1 vs top2 after cosine blend) ---
-    top1 = scores[0] if scores else 0.0
+    top1 = scores[0] if scores else None
     top2 = scores[1] if len(scores) > 1 else 0.0
-    confident = (top1 - top2) > _GAP_THRESHOLD
+    confident = top1 is not None and top2 is not None and (top1 - top2) > _GAP_THRESHOLD
 
     # Default route: keep Stage 1 order at ``filter`` tier (mirrors the
     # benchmark pipeline's "default_s1" policy — reranking default queries
@@ -869,7 +1188,7 @@ def recall_hybrid(
     # Only the ``llm`` route (temporal / counting) gets the cheap filter.
     if route == "default" and tier == "filter":
         method = f"{s1_method}|default_s1"
-        return ranked[:limit], method
+        return select(ranked), method
 
     # --- Stage 2: cheap filter (runs on route=='llm', or tier=='flagship') ---
     filtered, f_method = _filter_rerank(
@@ -880,20 +1199,20 @@ def recall_hybrid(
     # Escalate when the cheap filter failed or stage-1 confidence is low.
     needs_flagship = (
         tier == "flagship"
-        and (not confident or f_method != "filter")
+        and (not confident or f_method.partition("|")[0] != "filter")
     )
 
     if needs_flagship:
         flagship_result, fl_method = _flagship_rerank(query, filtered, cfg, top_k=top_k)
-        if fl_method == "flagship":
+        if fl_method.partition("|")[0] == "flagship":
             method = f"{s1_method}|{f_method}|{fl_method}"
-            return flagship_result[:limit], method
+            return select(flagship_result), method
         # Flagship failed → keep filter output (or Stage 1 if filter failed too)
         method = f"{s1_method}|{f_method}|{fl_method}"
-        return filtered[:limit], method
+        return select(filtered), method
 
     method = f"{s1_method}|{f_method}"
-    return filtered[:limit], method
+    return select(filtered), method
 
 
 # Re-export the core helpers the tests rely on.

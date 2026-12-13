@@ -5,6 +5,8 @@
 - Embed long records in bounded windows so dense recall can match text
   throughout a record. Direct queries return the original record and can
   identify the matching passage.
+- Report matched passages and bounded retrieval coverage through hybrid
+  recall, orientation, structured inquiry, and MCP recall.
 - Bind both host ports to loopback in the Docker Compose stack and pin the
   Python and Ollama images to multi-platform registry digests.
 - Verify the exact Git tag in the package build and reuse its immutable
