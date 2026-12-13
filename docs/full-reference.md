@@ -193,7 +193,10 @@ upgrade; preserve the old environment for rollback. See [SECURITY.md](../SECURIT
 
 ## Native Gemini extension
 
-Alternatively, install the release-pinned native extension:
+For stable 0.2.0, follow the [four-tool setup](../README.md#connect-an-agent).
+For the six-tool 0.3.0rc1 preview, run the matching local service and put
+`uvx` on your PATH. Use this extension as your only Fidelis registration
+in Gemini.
 
 ```sh
 gemini extensions install https://github.com/hermes-labs-ai/fidelis --ref=v0.3.0rc1
