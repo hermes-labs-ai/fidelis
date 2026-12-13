@@ -33,3 +33,15 @@ The exclusive local replay ran from 06:37:34 to 06:37:44 UTC on December 13, 202
 ## Launcher provenance
 
 The measured run used the launcher and replay script recorded under `harness_sha256` in `receipt.json`. The current `run.sh` and `replay.py` have since gained the isolated bootstrap and Python-only source verification. `SHA256SUMS` identifies the current files. The measured candidate source, model, and fixture runner identities are recorded in the original receipt. The current bootstrap passed offline checks for import shadowing, symlinks, and exclusion of compiled and bytecode siblings, including a verified import from the sealed candidate projection. The timings describe the recorded measured run.
+
+## Reconstruct the measured Python source
+
+After fetching the public [implementation tip](https://github.com/hermes-labs-ai/fidelis/commit/79ca364f39815ab0ebd2a900ba88105189ded8a8) into a Fidelis checkout, use the reconstruction helper with that checkout and an existing scratch parent. It extracts only the tracked Python modules at the pinned commit, checks the starting manifest and reverse-patch digest, and verifies the measured manifest after applying the patch in a new scratch directory.
+
+```sh
+measured=$(python3 -I -S -B bench/embedding_window/followup/reconstruct.py /path/to/fidelis-checkout /path/to/scratch)
+expected=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["source_manifest_sha256"])' bench/embedding_window/followup/receipt.json)
+bench/embedding_window/followup/run.sh /path/to/scratch "$measured" "$expected"
+```
+
+Use that reconstructed tree for measurement replay only. The reverse patch uses zero context because both complete source manifests are verified. It touches the two bounded reranking modules and the server startup guard. The implementation tip preserves admission slots in partial reranking and guards the startup import when memory has no vector store. The measured direct search uses the same `/query` and native Chroma initialization paths. The original receipt retains its exact source manifest, dependency versions and timing.
