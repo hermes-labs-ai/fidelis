@@ -60,6 +60,20 @@ fidelis mcp install --client codex
 fidelis mcp install
 ```
 
+**Gemini CLI on stable 0.2.0** — Keep the local service running and make sure
+[uvx](https://docs.astral.sh/uv/) is on your PATH. Choose one way to register
+Fidelis in Gemini. If you already use a manual MCP entry, skip this extension.
+
+```bash
+gemini extensions install https://github.com/hermes-labs-ai/fidelis --ref v0.2.0
+gemini extensions list
+```
+
+Check for `fidelis` version `0.2.0`. The stable tools are `fidelis_recall`,
+`fidelis_query`, `fidelis_orient`, and `fidelis_health`. The gallery may describe
+the [six-tool preview](docs/full-reference.md#native-gemini-extension), which
+also supports saving and correcting records.
+
 For a client without a dedicated installer, add the following entry to its MCP
 configuration file (use the location and JSON structure required by that
 client):

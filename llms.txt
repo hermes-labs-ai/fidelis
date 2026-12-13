@@ -12,6 +12,9 @@ fidelis init
 fidelis mcp install --client codex
 ```
 
+Stable Gemini CLI users should follow https://github.com/hermes-labs-ai/fidelis#connect-an-agent
+for the v0.2.0 extension and its four tools. The following applies to the preview.
+
 Other installers: Claude Code (default), copilot, gemini, openclaw.
 MCP tools: fidelis_recall, fidelis_store, fidelis_correct, fidelis_get,
 fidelis_recent, fidelis_health. Old fidelis_query/orient and cogito_* MCP names
