@@ -50,3 +50,6 @@ It also reports source-aware retrieval, abstention and timings. The published co
 same-day timestamp inversions. `--corpus strict-as-of` measures the cutoff
 sensitivity separately with the same settings. The `scale` command measures
 pooled-index throughput under a declared transcript count and no QA scoring.
+
+See [optional memory adapters](EXTERNAL.md) for staging Mem0 and Hindsight and
+generating a matched raw or native-extraction configuration.
