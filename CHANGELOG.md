@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Reject invalid MCP recall and recent result limits before reading any
+  records. The error reports the supported range for each tool.
 - Embed long records in bounded windows so dense recall can match text
   throughout a record. Direct queries return the original record and can
   identify the matching passage.
