@@ -20,6 +20,8 @@ A project summary might say “billing migration rolled back.” The original no
 
 **Try it in your browser.** Can a reader pick the wrong sentence even when the right note ranks first? [Open in Colab](https://colab.research.google.com/github/hermes-labs-ai/fidelis/blob/main/examples/when-retrieval-succeeds.ipynb) and run the cells to inspect saved results from an independent memory-bench run with Fidelis 0.2.0. No local installation or model is needed. [Preview the notebook on GitHub](examples/when-retrieval-succeeds.ipynb).
 
+**Compare local retrieval with BM25.** [Replay six synthetic turns](examples/landscape/) with Fidelis 0.2.0 and the Agent Infrastructure Landscape benchmark’s lexical baseline. Inspect which move each retriever surfaces and what it returns for a question the conversation never answers. Requires local Ollama.
+
 ## Try it with one note
 
 Run this quickstart only on a setup with no existing Fidelis installation, service, or data. It uses [Fidelis Memory 0.2.0](https://github.com/hermes-labs-ai/fidelis/releases/tag/v0.2.0), the latest stable release, and requires Python 3.10+, macOS or Ubuntu, and a local [Ollama](https://docs.ollama.com/quickstart) service. Start Ollama if needed (`ollama serve` in a separate terminal). No model API key is required.
