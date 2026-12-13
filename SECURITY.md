@@ -1,46 +1,37 @@
-# Security Policy
+# Security policy
 
-## Reporting a Vulnerability
+## Report a vulnerability
 
-If you discover a security vulnerability in fidelis (the `fidelis-memory`
-package), please report it responsibly.
+Email **roli@hermes-labs.ai** with the affected version, impact, and enough
+information to reproduce the issue. Remove secrets and private memory from any
+attachments. Keep suspected vulnerabilities out of public issues until disclosure
+is coordinated.
 
-**Do not open a public issue for security vulnerabilities.**
+The HTTP and MCP services, CLI, client configuration writers, release workflows,
+and published `fidelis-memory` package are in scope.
 
-Instead, email us at: **roli@hermes-labs.ai**
+## Supported releases
 
-Include:
-- A description of the vulnerability.
-- Steps to reproduce the issue.
-- Any relevant logs or output.
+Security fixes target the current stable release line. See the
+[PyPI release history](https://pypi.org/project/fidelis-memory/#history) for the
+latest stable release and any prereleases. Use prereleases to evaluate upcoming
+changes.
 
-## Scope
+## Trust boundaries
 
-fidelis is a local-first memory and retrieval service for AI agents (Claude
-Code, Codex, GitHub Copilot CLI, Gemini CLI, OpenClaw). It stores notes in a
-local Chroma + SQLite store and serves retrieval through a local HTTP service
-and an MCP server; the default retrieval path makes no outbound model API
-call. Reports about the local service, the MCP server, the CLI, the
-per-client installation writers (Codex, Claude Code, Copilot CLI, Gemini CLI,
-OpenClaw config handling), and the published PyPI package are in scope.
-fidelis does not operate a hosted service, so reports about infrastructure it
-does not run are out of scope.
-
-## Response Timeline
-
-- **Acknowledgment**: Within 48 hours of your report.
-- **Assessment**: Within 7 days we will confirm the issue and outline next
-  steps.
-- **Fix**: We aim to release a patch within 30 days of confirmation.
-
-## Supported Versions
-
-Security updates are applied to the latest release only. fidelis is
-pre-release software (0.3.0rc1); expect breaking changes between versions.
-
-Thank you for helping keep fidelis safe.
-
-Local records and queues are not application-encrypted. The HTTP interface is
-intended for trusted loopback use and has no network authentication. Write
-screening recognizes common secrets and junk but is not comprehensive data-loss
-prevention. Do not store credentials or expose the service to untrusted networks.
+- Fidelis is a single-machine memory service. Local processes with access to the
+  loopback HTTP service can read and write memory without credentials. Keep the
+  HTTP service bound to a trusted loopback interface and avoid forwarding it to
+  untrusted networks. The Docker Compose stack publishes Fidelis and Ollama
+  services on host loopback. Treat other containers on its network as trusted.
+- Chroma, SQLite, and the local write queue store records without
+  application-level encryption. Protect those files and backups through host
+  permissions and storage controls. Write screening recognizes common secret
+  patterns. Keep credentials and other high-risk material out of memory.
+- Default retrieval makes no generative model call. Embedding can send input to
+  the configured Ollama endpoint, which is local by default. Optional
+  extraction, filtering, and scaffold routes may send records or prompts to
+  the configured model service. An agent host may also include retrieved text
+  in its own provider requests.
+- Retrieved notes and imported data are untrusted content. Agent hosts must
+  enforce their own authorization before acting on them.

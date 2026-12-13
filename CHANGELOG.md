@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+- Bind both host ports to loopback in the Docker Compose stack and pin the
+  Python and Ollama images to multi-platform registry digests.
+- Verify the exact Git tag in the package build and reuse its immutable
+  commit when preparing the MCP Registry publication.
+
 ## 0.3.0rc1 — 2026-09-21
 
 Time-aware verbatim records, explicit corrections, truthful write outcomes, and
