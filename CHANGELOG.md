@@ -7,6 +7,8 @@
 
 - Bind both host ports to loopback in the Docker Compose stack and pin the
   Python and Ollama images to multi-platform registry digests.
+- Add `fidelis-memory` as a second name for the `fidelis` command. Both
+  launchers accept `mcp serve` and expose the same six preview tools.
 - Verify the exact Git tag in the package build and reuse its immutable
   commit when preparing the MCP Registry publication.
 
