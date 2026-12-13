@@ -100,6 +100,22 @@ as in the quickstart. If using a nondefault port, configure `FIDELIS_PORT` for
 both the service and the MCP process. Restart the client after changing its
 configuration.
 
+With `uvx` on the client’s PATH, you can use this pinned stable 0.2.0 entry.
+On first use, `uvx` downloads the package from PyPI if needed. This starts only
+the MCP connection. The Fidelis service and Ollama backend must already be
+running. Keep the 0.3.0rc1 preview setup separate.
+
+```json
+{
+  "mcpServers": {
+    "fidelis": {
+      "command": "uvx",
+      "args": ["--from", "fidelis-memory==0.2.0", "fidelis", "mcp", "serve"]
+    }
+  }
+}
+```
+
 Restart the client and try: **“Use Fidelis to find my Atlas billing migration note. What must happen before we retry? Quote the relevant text.”**
 
 In 0.2.0, the client gets tools for recall, vector search, service health, and project orientation. The client decides when to call them. The [0.2.0 documentation](https://github.com/hermes-labs-ai/fidelis/blob/v0.2.0/README.md) covers other clients and uninstall commands.
