@@ -278,3 +278,25 @@ def test_judge_wrapper_binds_exact_inputs_and_refuses_stale_grades(tmp_path, mon
     write_rows(hypotheses, [{"question_id": "one", "hypothesis": "changed"}])
     with pytest.raises(ValueError, match="graded inputs changed"):
         validate.check_lme_judge_binding(run, "arm", "judge-model")
+
+
+def test_candidate_waits_only_for_in_progress_health(monkeypatch):
+    pending = {"version": "candidate", "queued": 0, "status": "degraded", "probe_refreshing": True}
+    healthy = {**pending, "status": "ok", "probe_refreshing": False, "count": 0}
+    responses = iter([pending, healthy])
+    client = FakeCandidate()
+    monkeypatch.setattr(client, "request", lambda path: next(responses))
+    monkeypatch.setattr(candidate.time, "sleep", lambda _: None)
+    assert candidate.wait_for_health(client, "candidate") == healthy
+
+    monkeypatch.setattr(client, "request", lambda path: {**pending, "queued": 1})
+    with pytest.raises(ValueError, match="queued writes"):
+        candidate.wait_for_health(client, "candidate")
+
+    monkeypatch.setattr(client, "request", lambda path: {**pending, "probe_refreshing": False})
+    with pytest.raises(ValueError, match="Fidelis is degraded"):
+        candidate.wait_for_health(client, "candidate")
+
+    monkeypatch.setattr(client, "request", lambda path: pending)
+    with pytest.raises(ValueError, match="did not settle"):
+        candidate.wait_for_health(client, "candidate", timeout=0)

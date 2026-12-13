@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from importlib import import_module
 from pathlib import Path
 
@@ -30,6 +31,20 @@ def check_harness(path: Path) -> None:
 
     require(git("rev-parse", "HEAD") == VAULT_HEAD, "checkout is not the pinned Vault PR #30 head")
     require(not git("status", "--porcelain"), "the pinned Vault checkout must be clean")
+
+
+def wait_for_health(client, version: str, timeout: float = 20.0) -> dict:
+    """Allow the candidate to settle a readiness refresh without accepting degradation."""
+    deadline = time.monotonic() + timeout
+    while True:
+        status = client.request("/health")
+        require(status.get("version") == version, "unexpected Fidelis health version")
+        require(status.get("queued") == 0, "Fidelis has queued writes")
+        if status.get("status") == "ok":
+            return status
+        require(status.get("probe_refreshing") is True, "Fidelis is degraded")
+        require(time.monotonic() < deadline, "Fidelis health refresh did not settle")
+        time.sleep(0.05)
 
 
 def check_tail(client, version: str) -> dict:
@@ -124,6 +139,12 @@ def main() -> None:
         adapter = import_module("bakeoff.adapters.fidelis")
         require(adapter.VERSION == "0.2.0", "pinned adapter has an unexpected base version")
         adapter.VERSION = args.candidate_version
+
+        class CandidateFidelis(adapter.Fidelis):
+            def health(self) -> dict:
+                return wait_for_health(self, args.candidate_version)
+
+        adapter.Fidelis = CandidateFidelis
         if args.phase == "tail-probe":
             client = adapter.Fidelis(args.url)
             print(json.dumps(check_tail(client, args.candidate_version), indent=2, sort_keys=True))

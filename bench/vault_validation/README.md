@@ -82,7 +82,7 @@ For 0.2.0 use the unmodified upstream adapter.
 VERSION=0.2.0
 ~~~
 
-For a candidate, set `VERSION` to its exact /health version. The bridge verifies the clean upstream pin and configures the expected server version. It uses the pinned adapter's store, query, corpus checks, output schema and reader conditions. The adapter stores one verbatim record per episode and passes up to eight ranked full records to the shared reader with a 33,000-character cap.
+For a candidate, set `VERSION` to its exact /health version. The bridge verifies the clean upstream pin, configures the expected server version and waits up to 20 seconds for an explicitly pending candidate health refresh. Queued writes and settled degradation fail the check. It uses the pinned adapter's store, query, corpus checks, output schema and reader conditions. The adapter stores one verbatim record per episode and passes up to eight ranked full records to the shared reader with a 33,000-character cap.
 
 ~~~sh
 for phase in ingest ask; do
