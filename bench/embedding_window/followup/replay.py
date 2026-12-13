@@ -8,6 +8,7 @@ import logging
 import os
 import pathlib
 import platform
+import stat
 import sys
 import urllib.parse
 import urllib.request
@@ -16,14 +17,48 @@ from types import SimpleNamespace
 MODEL_DIGEST = "0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f"
 
 
+def manifest_digest(files):
+    if not files:
+        raise ValueError("Candidate tree has no Python source")
+    return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+
+
 def source_manifest_digest(tree):
     files = {
         str(path.relative_to(tree)): hashlib.sha256(path.read_bytes()).hexdigest()
         for path in (tree / "src").rglob("*.py")
     }
-    if not files:
-        raise ValueError("Candidate tree has no Python source")
-    return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+    return manifest_digest(files)
+
+
+def project_source(candidate, snapshot):
+    source = candidate / "src"
+    if not stat.S_ISDIR(source.lstat().st_mode):
+        raise ValueError("Candidate src must be a regular directory")
+    files = {}
+    for directory, subdirectories, names, fd in os.fwalk(source, follow_symlinks=False):
+        for name in subdirectories:
+            mode = os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
+            if not stat.S_ISDIR(mode):
+                raise ValueError("Candidate source directories cannot be symlinks")
+        relative = pathlib.Path(directory).relative_to(candidate)
+        for name in names:
+            if not name.endswith(".py"):
+                continue
+            mode = os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
+            if not stat.S_ISREG(mode):
+                raise ValueError("Candidate Python sources must be regular files")
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            with os.fdopen(os.open(name, flags, dir_fd=fd), "rb") as handle:
+                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                    raise ValueError("Candidate Python sources must be regular files")
+                data = handle.read()
+            path = relative / name
+            output = snapshot / path
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_bytes(data)
+            files[str(path)] = hashlib.sha256(data).hexdigest()
+    return manifest_digest(files)
 
 
 def diverse_documents():
@@ -314,13 +349,28 @@ def run_candidate(source, root):
 
 
 def main():
+    if not (sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode):
+        raise SystemExit("Start the replay through run.sh")
     logging.disable(logging.CRITICAL)
-    source, root = map(pathlib.Path, sys.argv[1:3])
-    observed = source_manifest_digest(source)
-    expected = sys.argv[3]
-    if observed != expected:
-        result = {"acceptance": {"expected_candidate_source": False}}
+    candidate, source, root = map(pathlib.Path, sys.argv[1:4])
+    expected = sys.argv[4]
+    kit = pathlib.Path(__file__).resolve().parent
+    try:
+        observed = project_source(candidate, source)
+    except (OSError, ValueError) as exc:
+        observed = None
+        result = {"source_projection_error": type(exc).__name__}
     else:
+        result = {}
+    if observed != expected:
+        result["acceptance"] = {"expected_candidate_source": False}
+    else:
+        # Activate the selected interpreter's installed dependencies before
+        # giving imports access to the content-addressed source projection.
+        import site
+
+        site.main()
+        sys.path[:0] = [str(kit.parent), str(source / "src")]
         with contextlib.redirect_stdout(sys.stderr):
             result = run_candidate(source.resolve(), root)
         result["acceptance"]["expected_candidate_source"] = (
@@ -328,7 +378,6 @@ def main():
         )
     result["source_manifest_sha256"] = observed
     result["expected_source_manifest_sha256"] = expected
-    kit = pathlib.Path(__file__).resolve().parent
     result["harness_sha256"] = {
         str(path.relative_to(kit.parent)): hashlib.sha256(path.read_bytes()).hexdigest()
         for path in (

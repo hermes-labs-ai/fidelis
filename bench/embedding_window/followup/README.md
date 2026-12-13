@@ -4,14 +4,14 @@ This follow-up runs the original acceptance fixture alongside distinct exact and
 
 ## Replay in one command
 
-Use Python 3.10 or newer with the `hybrid` extra installed, and run local Ollama at `127.0.0.1:11434` with `nomic-embed-text` already installed. For a dedicated listener, set `FIDELIS_REPRO_OLLAMA_URL` to its `http://127.0.0.1:PORT` address. The replay requires the model digest and Python source manifest recorded in `receipt.json`. Supply an existing scratch parent and a separately obtained candidate tree containing `src/fidelis`.
+Use a trusted Python 3.10 or newer environment with the `hybrid` extra installed, and run local Ollama at `127.0.0.1:11434` with `nomic-embed-text` already installed. For a dedicated listener, set `FIDELIS_REPRO_OLLAMA_URL` to its `http://127.0.0.1:PORT` address. The replay requires the model digest and Python source manifest recorded in `receipt.json`. Supply an existing scratch parent and a separately obtained candidate tree containing `src/fidelis`.
 
 ```sh
 expected=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["source_manifest_sha256"])' bench/embedding_window/followup/receipt.json)
 PYTHON=/path/to/venv/bin/python bench/embedding_window/followup/run.sh /path/to/scratch /path/to/candidate "$expected"
 ```
 
-The runner copies the candidate source to temporary storage. It verifies its manifest before importing Fidelis or contacting Ollama. The manifest hashes each `src/**/*.py` file and hashes the path-to-digest map encoded as sorted JSON. The runner gives the process a scratch home, data store, and queue, disables telemetry, and removes the temporary directory when it exits. It emits JSON to standard output and returns a failing status if a required check fails.
+The runner starts Python with isolated imports, skips site startup, and disables bytecode writes. A standard-library bootstrap copies regular, non-symlinked `src/**/*.py` files to temporary storage and verifies the digest of the sorted JSON path-to-file-hash map. After a match, the runner activates the selected interpreter’s installed dependencies and exposes the verified source to imports. Compiled extensions and cached bytecode stay outside that source tree. The runner gives the process a scratch home, data store, and queue, disables telemetry, and removes the temporary directory when it exits. It emits JSON to standard output and returns a failing status if a required check fails.
 
 ## Controls and costs
 
@@ -29,3 +29,7 @@ The exclusive local replay ran from 06:37:34 to 06:37:44 UTC on December 13, 202
 - The long parent ranked first for the unique factual query and second after adding a short record with the same answer. Both results contained the exact suffix. The one-word control left the parent outside the default five results and ranked it 26th in hybrid. Both as-of routes ranked the older eligible record first.
 - All 12 exact and paraphrased queries ranked the correct parent first and returned the complete fact in an exact span. For the diverse middle paraphrase, the distinct second span `[73618, 75646)` contains the full fact. The first span `[149139, 149680)` is a separate source passage.
 - Each repeated record used 10 embedding inputs and three strict model requests, with 3,170 to 3,174 reported tokens. The diverse records used 82 inputs and six strict requests each, with 32,766 to 32,769 tokens. Measured local write time was 183 to 204 ms for the repeated pair and 1.25 to 1.38 s for the diverse pair, with intact canonical text in all four round trips. The receipt also reports query time and inputs.
+
+## Launcher provenance
+
+The measured run used the launcher and replay script recorded under `harness_sha256` in `receipt.json`. The current `run.sh` and `replay.py` have since gained the isolated bootstrap and Python-only source verification. `SHA256SUMS` identifies the current files. The measured candidate source, model, and fixture runner identities are recorded in the original receipt. The current bootstrap passed offline checks for import shadowing, symlinks, and exclusion of compiled and bytecode siblings, including a verified import from the sealed candidate projection. The timings describe the recorded measured run.
