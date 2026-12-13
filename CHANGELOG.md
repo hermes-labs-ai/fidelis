@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Run the repository diff check on Python 3.10 when uv installs Hermes Gate
+  under a path containing spaces.
+
 - Bind both host ports to loopback in the Docker Compose stack and pin the
   Python and Ollama images to multi-platform registry digests.
 - Verify the exact Git tag in the package build and reuse its immutable
