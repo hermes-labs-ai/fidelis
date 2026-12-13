@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Show the model download, login service and persistent storage paths before
+  the stable quickstart, alongside the saved browser exercise.
+
 - Run the repository diff check on Python 3.10 when uv installs Hermes Gate
   under a path containing spaces.
 
