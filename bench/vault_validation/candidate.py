@@ -1,0 +1,148 @@
+"""Run the pinned Vault Fidelis adapter against a named candidate, or probe its HTTP contract."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from importlib import import_module
+from pathlib import Path
+
+from .validate import CONTEXT_CHARS, VAULT_HEAD, require
+
+
+TAILS = (
+    "The superconducting quasar sensor calibration phrase is azure xylophone.",
+    "The garden irrigation valve inventory phrase is saffron marigold.",
+)
+PREFIX = "  \n" + "The équipe recorded wind speed and altitude.\n" * 900
+
+
+def check_harness(path: Path) -> None:
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "--no-optional-locks", "-C", str(path), *args],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+
+    require(git("rev-parse", "HEAD") == VAULT_HEAD, "checkout is not the pinned Vault PR #30 head")
+    require(not git("status", "--porcelain"), "the pinned Vault checkout must be clean")
+
+
+def check_tail(client, version: str) -> dict:
+    health = client.health()
+    if health.get("store_loaded") is False and health.get("count") == -1:
+        client.request("/query", {"text": "synthetic bake-off readiness probe", "limit": 1})
+        health = client.health()
+    require(health.get("count") == 0, "tail probe requires a fresh disposable store")
+
+    records = [PREFIX + (tail + "\n") * 5 + "  \n" for tail in TAILS]
+    ids = []
+    for record in records:
+        result = client.request("/store", {"text": record})
+        require(
+            result.get("status") == "stored"
+            and not result.get("degraded")
+            and result.get("queued_total") == 0
+            and bool(result.get("id")),
+            "probe write did not settle synchronously",
+        )
+        record_id = result["id"]
+        ids.append(record_id)
+        saved = client.request("/get", {"id": record_id})
+        require(saved["id"] == record_id and saved["text"] == record, "canonical text changed")
+
+    require(len(set(ids)) == len(records), "probe did not produce distinct canonical IDs")
+    require(client.health().get("count") == len(records), "expected one canonical record per write")
+
+    span_bounds = []
+    for record_id, record, tail in zip(ids, records, TAILS):
+        result = client.request("/query", {"text": tail, "limit": 1})
+        hits = result["memories"]
+        require(
+            len(hits) == 1 and hits[0]["id"] == record_id and hits[0]["text"] == record,
+            "top hit does not return the correct intact record for its tail",
+        )
+        spans = hits[0]["matched_spans"]
+        for span in spans:
+            start, end = span["start"], span["end"]
+            require(
+                type(start) is int
+                and type(end) is int
+                and 0 <= start < end <= len(record)
+                and span["text"] == record[start:end],
+                "matched span is not an exact Unicode slice of the canonical record",
+            )
+        matching = next(
+            (span for span in spans if span["start"] >= CONTEXT_CHARS and tail in span["text"]),
+            None,
+        )
+        require(matching is not None, "retrieval did not surface evidence beyond the reader cap")
+        span_bounds.append([matching["start"], matching["end"]])
+
+    return {
+        "check": "candidate_synthetic_tail",
+        "version": version,
+        "vault_head": VAULT_HEAD,
+        "records": len(records),
+        "canonical_round_trips": len(ids),
+        "top1_tail_matches": len(span_bounds),
+        "matched_span_bounds": span_bounds,
+        "tail_starts_at": len(PREFIX),
+        "canonical_reader_cap_chars": CONTEXT_CHARS,
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("phase", choices=("ingest", "ask", "tail-probe"))
+    parser.add_argument(
+        "--harness", type=Path, required=True, help="clean checkout of Vault PR #30"
+    )
+    parser.add_argument("--candidate-version", required=True, help="exact candidate health version")
+    parser.add_argument("--url", required=True, help="numeric loopback address of disposable store")
+    parser.add_argument("--arm", default="fidelis-candidate")
+    args = parser.parse_args()
+    harness = args.harness.resolve()
+    try:
+        require(
+            args.candidate_version != "0.2.0", "use the stock adapter for the released 0.2.0 arm"
+        )
+        check_harness(harness)
+        run = os.environ.get("BAKEOFF_DIR")
+        require(run is not None and Path(run).is_absolute(), "set BAKEOFF_DIR to an absolute path")
+        root = Path(run).resolve()
+        require(root.is_dir(), "BAKEOFF_DIR must be a prepared disposable directory")
+        require(
+            harness not in (root, *root.parents),
+            "keep BAKEOFF_DIR outside the upstream checkout",
+        )
+        sys.path.insert(0, str(harness))
+        adapter = import_module("bakeoff.adapters.fidelis")
+        require(adapter.VERSION == "0.2.0", "pinned adapter has an unexpected base version")
+        adapter.VERSION = args.candidate_version
+        if args.phase == "tail-probe":
+            client = adapter.Fidelis(args.url)
+            print(json.dumps(check_tail(client, args.candidate_version), indent=2, sort_keys=True))
+        else:
+            sys.argv = [
+                "bakeoff.adapters.fidelis",
+                args.phase,
+                args.arm,
+                "--url",
+                args.url,
+                "--top-k",
+                "8",
+                "--context-chars",
+                str(CONTEXT_CHARS),
+            ]
+            adapter.main()
+    except (KeyError, OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
+        parser.exit(1, f"Candidate validation failed: {exc}\n")
+
+
+if __name__ == "__main__":
+    main()
