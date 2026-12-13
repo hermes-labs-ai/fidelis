@@ -18,6 +18,10 @@ by [Hermes Labs](https://hermes-labs.ai)
 
 A project summary might say “billing migration rolled back.” The original note says **why** it failed and **do not retry until the idempotency fix is verified**. When your next session depends on that condition, the missing sentence matters.
 
+**Try it in your browser.** Can a reader pick the wrong sentence even when the right note ranks first? [Inspect 28 synthetic cases from a saved run](https://hermes-labs.ai/fidelis#trace) and compare the reader’s answers with the source notes. [Open in Colab](https://colab.research.google.com/github/hermes-labs-ai/fidelis/blob/main/examples/when-retrieval-succeeds.ipynb) and run the cells to inspect saved results from an independent memory-bench run with Fidelis 0.2.0. No local installation or model is needed. [Preview the notebook on GitHub](examples/when-retrieval-succeeds.ipynb).
+
+**Compare local retrieval with BM25.** [Replay six synthetic turns](examples/landscape/) with Fidelis 0.2.0 and the Agent Infrastructure Landscape benchmark’s lexical baseline. Inspect which move each retriever surfaces and what it returns for a question the conversation never answers. Requires local Ollama.
+
 ## Try it with one note
 
 Run this quickstart only on a setup with no existing Fidelis installation, service, or data. It uses [Fidelis Memory 0.2.0](https://github.com/hermes-labs-ai/fidelis/releases/tag/v0.2.0), the latest stable release, and requires Python 3.10+, macOS or Ubuntu, and a local [Ollama](https://docs.ollama.com/quickstart) service. Start Ollama if needed (`ollama serve` in a separate terminal). No model API key is required.
@@ -58,11 +62,67 @@ fidelis mcp install --client codex
 fidelis mcp install
 ```
 
+**Gemini CLI on stable 0.2.0** — Keep the local service running and make sure
+[uvx](https://docs.astral.sh/uv/) is on your PATH. Choose one way to register
+Fidelis in Gemini. If you already use a manual MCP entry, skip this extension.
+
+```bash
+gemini extensions install https://github.com/hermes-labs-ai/fidelis --ref v0.2.0
+gemini extensions list
+```
+
+Check for `fidelis` version `0.2.0`. The stable tools are `fidelis_recall`,
+`fidelis_query`, `fidelis_orient`, and `fidelis_health`. The gallery may describe
+the [six-tool preview](docs/full-reference.md#native-gemini-extension), which
+also supports saving and correcting records.
+
+For a client without a dedicated installer, add the following entry to its MCP
+configuration file (use the location and JSON structure required by that
+client):
+
+```json
+{
+  "mcpServers": {
+    "fidelis": {
+      "command": "/absolute/path/to/fidelis-venv/bin/fidelis",
+      "args": ["mcp", "serve"]
+    }
+  }
+}
+```
+
+Replace the command with the absolute path to `fidelis` in the environment
+where you installed the package (for the quickstart above,
+`/Users/YOUR_NAME/.venvs/fidelis/bin/fidelis` on macOS). The client must be
+able to execute that file. The MCP process connects to the running local
+`fidelis-server`; keep that service and its Ollama embedding backend available,
+as in the quickstart. If using a nondefault port, configure `FIDELIS_PORT` for
+both the service and the MCP process. Restart the client after changing its
+configuration.
+
+With `uvx` on the client’s PATH, you can use this pinned stable 0.2.0 entry.
+On first use, `uvx` downloads the package from PyPI if needed. This starts only
+the MCP connection. The Fidelis service and Ollama backend must already be
+running. Keep the 0.3.0rc1 preview setup separate.
+
+```json
+{
+  "mcpServers": {
+    "fidelis": {
+      "command": "uvx",
+      "args": ["--from", "fidelis-memory==0.2.0", "fidelis", "mcp", "serve"]
+    }
+  }
+}
+```
+
 Restart the client and try: **“Use Fidelis to find my Atlas billing migration note. What must happen before we retry? Quote the relevant text.”**
 
 In 0.2.0, the client gets tools for recall, vector search, service health, and project orientation. The client decides when to call them. The [0.2.0 documentation](https://github.com/hermes-labs-ai/fidelis/blob/v0.2.0/README.md) covers other clients and uninstall commands.
 
 Fidelis has optional extraction and model-assisted routes that can transform or filter inputs. Retrieved text can still be wrong or out of date, and your agent's model provider may see it when answering.
+
+The local HTTP service assumes trusted clients on the same machine. If running the [Docker Compose stack](docker-compose.yml), keep the Fidelis and Ollama host ports bound to loopback. See the [security policy](SECURITY.md) for storage and provider boundaries.
 
 Building with Haystack? Run the [offline prompt example](examples/haystack-fidelis/) with synthetic evidence.
 

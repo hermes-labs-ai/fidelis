@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+- Run the repository diff check on Python 3.10 when uv installs Hermes Gate
+  under a path containing spaces.
+
+- Bind both host ports to loopback in the Docker Compose stack and pin the
+  Python and Ollama images to multi-platform registry digests.
+- Verify the exact Git tag in the package build and reuse its immutable
+  commit when preparing the MCP Registry publication.
+
 ## 0.3.0rc1 — 2026-09-21
 
 Time-aware verbatim records, explicit corrections, truthful write outcomes, and
@@ -9,6 +19,8 @@ Historical benchmark scores are not evidence for the redesigned default path.
 
 # Unreleased
 
+- Add a [notebook](examples/when-retrieval-succeeds.ipynb) comparing note ranking
+  and answer selection in a saved memory-bench run with Fidelis 0.2.0.
 - Add read-only `fidelis mcp status` for all six supported clients, with
   registration states, next actions, and bounded native reads.
 - Add a Haystack example that prepares chat messages with the released Fidelis scaffold.
