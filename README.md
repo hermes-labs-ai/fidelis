@@ -18,6 +18,12 @@ by [Hermes Labs](https://hermes-labs.ai)
 
 A project summary might say “billing migration rolled back.” The original note says **why** it failed and **do not retry until the idempotency fix is verified**. When your next session depends on that condition, the missing sentence matters.
 
+| Task | Route |
+| --- | --- |
+| Inspect retrieval without installing anything | [Saved browser results](https://hermes-labs.ai/fidelis#trace) |
+| Save and retrieve a local note | [Stable 0.2.0](#try-it-with-one-note), then [connect your agent](#connect-an-agent) |
+| Try correction history and validity dates | [0.3.0rc1 preview](#try-the-030rc1-preview) in a separate setup |
+
 **Try it in your browser.** Can a reader pick the wrong sentence even when the right note ranks first? [Inspect 28 synthetic cases from a saved run](https://hermes-labs.ai/fidelis#trace) and compare the reader’s answers with the source notes. [Open in Colab](https://colab.research.google.com/github/hermes-labs-ai/fidelis/blob/main/examples/when-retrieval-succeeds.ipynb) and run the cells to inspect saved results from an independent memory-bench run with Fidelis 0.2.0. No local installation or model is needed. [Preview the notebook on GitHub](examples/when-retrieval-succeeds.ipynb).
 
 **Compare local retrieval with BM25.** [Replay six synthetic turns](examples/landscape/) with Fidelis 0.2.0 and the Agent Infrastructure Landscape benchmark’s lexical baseline. Inspect which move each retriever surfaces and what it returns for a question the conversation never answers. Requires local Ollama.
@@ -27,6 +33,15 @@ A project summary might say “billing migration rolled back.” The original no
 Run this quickstart only on a setup with no existing Fidelis installation, service, or data. It uses [Fidelis Memory 0.2.0](https://github.com/hermes-labs-ai/fidelis/releases/tag/v0.2.0), the latest stable release, and requires Python 3.10+, macOS or Ubuntu, and a local [Ollama](https://docs.ollama.com/quickstart) service. Start Ollama if needed (`ollama serve` in a separate terminal). No model API key is required.
 
 If Fidelis is already installed, use the documentation for your installed version. To return from `0.3.0rc1` to a prior `0.2.0` installation, follow the [preview rollback instructions](docs/releases/0.3.0rc1.md#upgrade-and-rollback) to restore the previous package environment and the pre-upgrade backups of your store and queue.
+
+**Before you install**, the first command downloads the `nomic-embed-text` embedding model into Ollama’s local model cache. The remaining steps create a virtual environment, register a login service and save notes in the shared `~/.cogito/store` and record paths in `~/.fidelis/watched.json`. Removing the service leaves those files in place.
+
+<details>
+<summary>Service, shared store and removal instructions</summary>
+
+What this changes on your machine: `fidelis init` installs a per-user background service (launchd on macOS, `systemd --user` on Linux) that starts `fidelis-server` automatically at login. `fidelis watch` sends the note to that server, which saves it in the local store at `~/.cogito/store` by default, not in the temporary demo directory. `fidelis query` also queries that same running server and searches the whole shared store, so its results can include notes you saved earlier, not only the demo note. The watcher also records ingested files in `~/.fidelis/watched.json`. To remove the default service on macOS, run `fidelis init --uninstall`; it stops the service and deletes the launchd plist only. On Linux, find the installed unit with `systemctl --user list-unit-files '*fidelis-server*'`, then run `systemctl --user disable --now <unit>`, delete that unit file from `~/.config/systemd/user/`, and run `systemctl --user daemon-reload`. Neither path deletes your data. The store is shared by everything you save with Fidelis, so deleting `~/.cogito/store` erases all of it, not just the demo note; do that only on a throwaway install. Also delete the temporary demo directory (`$demo_dir`), and `~/.fidelis/watched.json` if you want its record of the file path gone.
+
+</details>
 
 ```bash
 ollama pull nomic-embed-text
@@ -50,11 +65,13 @@ fidelis query "Atlas billing migration retry condition"
 
 This example uses local Ollama embeddings to find the saved note. Look for both the rollback and the retry condition in the output. For your own files, replace `"$demo_dir"` with a notes directory. If retrieval fails, run `fidelis health` and confirm Ollama has `nomic-embed-text` available. Keep the virtual environment after `fidelis init`; the background service uses it.
 
-What this changes on your machine: `fidelis init` installs a per-user background service (launchd on macOS, `systemd --user` on Linux) that starts `fidelis-server` automatically at login. `fidelis watch` sends the note to that server, which saves it in the local store at `~/.cogito/store` by default, not in the temporary demo directory. `fidelis query` also queries that same running server and searches the whole shared store, so its results can include notes you saved earlier, not only the demo note. The watcher also records ingested files in `~/.fidelis/watched.json`. To remove the default service on macOS, run `fidelis init --uninstall`; it stops the service and deletes the launchd plist only. On Linux, find the installed unit with `systemctl --user list-unit-files '*fidelis-server*'`, then run `systemctl --user disable --now <unit>`, delete that unit file from `~/.config/systemd/user/`, and run `systemctl --user daemon-reload`. Neither path deletes your data. The store is shared by everything you save with Fidelis, so deleting `~/.cogito/store` erases all of it, not just the demo note; do that only on a throwaway install. Also delete the temporary demo directory (`$demo_dir`), and `~/.fidelis/watched.json` if you want its record of the file path gone.
-
 ## Connect an agent
 
-Once the note is retrievable locally, install the MCP connection for your client:
+Once the note is retrievable locally, install the MCP connection for your client.
+The stable [0.2.0 MCP tools](https://github.com/hermes-labs-ai/fidelis/blob/v0.2.0/src/fidelis/mcp_server.py#L108-L140)
+return only the first 300 characters of each match in `fidelis_recall` and
+`fidelis_query`. The Atlas example fits. For longer notes, check the original
+before acting. A correction or retry condition can fall outside the excerpt.
 
 ```bash
 fidelis mcp install --client codex
