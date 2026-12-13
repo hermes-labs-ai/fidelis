@@ -90,6 +90,8 @@ In 0.2.0, the client gets tools for recall, vector search, service health, and p
 
 Fidelis has optional extraction and model-assisted routes that can transform or filter inputs. Retrieved text can still be wrong or out of date, and your agent's model provider may see it when answering.
 
+The local HTTP service assumes trusted clients on the same machine. If running the [Docker Compose stack](docker-compose.yml), keep the Fidelis and Ollama host ports bound to loopback. See the [security policy](SECURITY.md) for storage and provider boundaries.
+
 Building with Haystack? Run the [offline prompt example](examples/haystack-fidelis/) with synthetic evidence.
 
 ## Try the 0.3.0rc1 preview
