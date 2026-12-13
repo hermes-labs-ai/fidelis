@@ -79,3 +79,16 @@ def test_reference_documents_the_extension_install_command():
     readme = (ROOT / "docs" / "full-reference.md").read_text()
     assert "gemini extensions install https://github.com/hermes-labs-ai/fidelis" in readme
     assert "gemini-extension.json" in readme
+
+
+def test_gemini_guides_pin_the_package_for_each_channel():
+    stable = (ROOT / "README.md").read_text().split("## Connect an agent")[0]
+    version = re.search(r'fidelis-memory==([0-9.]+)"', stable)
+    assert version is not None
+    preview = json.loads(MANIFEST.read_text())["version"]
+    assert version[1] != preview
+    for path, pin in (("README.md", version[1]), ("docs/full-reference.md", preview)):
+        commands = re.findall(r"^gemini extensions install (.*)$", (ROOT / path).read_text(), re.M)
+        assert [cmd.replace("--ref=", "--ref ") for cmd in commands] == [
+            f"https://github.com/hermes-labs-ai/fidelis --ref v{pin}"
+        ], path
