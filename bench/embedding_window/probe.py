@@ -375,7 +375,9 @@ def result_rank(results, record_id):
 def matching_span(result, record_id, expected, canonical):
     matching = next((hit for hit in result if hit.get("id") == record_id), {})
     return any(
-        expected in span["text"] and span["text"] == canonical[span["start"] : span["end"]]
+        0 <= span["start"] < span["end"] <= len(canonical)
+        and expected in span["text"]
+        and span["text"] == canonical[span["start"] : span["end"]]
         for span in matching.get("matched_spans", [])
     )
 
@@ -397,9 +399,14 @@ def candidate_probe(emb, root):
         for tag, tail in (("a", TAIL_A), ("b", TAIL_B)):
             text = PREFIX + tail
             written, cost = measure.measure(base, "/store", {"text": text})
-            assert written.get("status") == "stored", written.get("status")
-            record_id = written["id"]
             write_profiles[tag] = cost
+            if written.get("status") != "stored":
+                return {
+                    "acceptance": {"stored_canonical_records": False},
+                    "write_status": written.get("status"),
+                    "embedding_request_profiles": {"writes": write_profiles},
+                }
+            record_id = written["id"]
             point, _ = measure.measure(base, "/get", {"id": record_id})
             canonical = memory.vector_store.get(record_id).payload
             count = index.window_count(record_id, canonical)
@@ -446,21 +453,30 @@ def candidate_probe(emb, root):
                     PREFIX + (TAIL_A if tag == "a" else TAIL_B),
                 ),
             }
-        post(base, "/store", {"text": TAIL_A})
         seed_competitors(emb, store)
+        full_query, profiles["query_tail_under_contention"] = measure.measure(
+            base, "/query", {"text": queries["a"], "limit": 5}
+        )
+        post(base, "/store", {"text": TAIL_A})
+        duplicate_fact, profiles["query_with_duplicate_fact"] = measure.measure(
+            base, "/query", {"text": queries["a"], "limit": 5}
+        )
         same_query, profiles["query_same_fixture"] = measure.measure(
             base, "/query", {"text": QUERY, "limit": 5}
         )
         same_hybrid, profiles["hybrid_same_fixture"] = measure.measure(
             base, "/recall_hybrid", {"text": QUERY, "limit": 40, "top_k": 40}
         )
-        full_query, profiles["query_tail_under_contention"] = measure.measure(
-            base, "/query", {"text": queries["a"], "limit": 5}
-        )
         contention = {
             "full_query_rank": result_rank(full_query["memories"], candidates["a"]["id"]),
             "full_query_matched_suffix": matching_span(
                 full_query["memories"], candidates["a"]["id"], queries["a"], PREFIX + TAIL_A
+            ),
+            "duplicate_fact_query_rank": result_rank(
+                duplicate_fact["memories"], candidates["a"]["id"]
+            ),
+            "duplicate_fact_matched_suffix": matching_span(
+                duplicate_fact["memories"], candidates["a"]["id"], queries["a"], PREFIX + TAIL_A
             ),
             "query_rank": result_rank(same_query["memories"], candidates["a"]["id"]),
             "hybrid_rank": result_rank(same_hybrid["memories"], candidates["a"]["id"]),
@@ -491,7 +507,33 @@ def candidate_probe(emb, root):
     }
     for record in candidates.values():
         del record["id"]
+    acceptance = {
+        "stored_canonical_records": all(record["verbatim"] for record in candidates.values()),
+        "short_suffix_reciprocal_top_one": all(
+            row["rank"] == 1 and row["matched_suffix"] for row in short.values()
+        ),
+        "long_suffix_reciprocal_top_one": all(
+            row["rank"] == 1 and row["matched_suffix"] for row in long.values()
+        ),
+        "distinctive_crowded_query_top_one": (
+            contention["full_query_rank"] == 1 and contention["full_query_matched_suffix"]
+        ),
+        "distinctive_duplicate_fact_query_top_two": (
+            contention["duplicate_fact_query_rank"] in (1, 2)
+            and contention["duplicate_fact_matched_suffix"]
+        ),
+        "distinctive_hybrid_query_top_two": hybrid_rank in (1, 2),
+        "earlier_eligible_record_top_one": temporal["query_rank"] == temporal["hybrid_rank"] == 1,
+        "strict_writes_without_model_errors": all(
+            cost["model_requests"] > 0 and cost["strict_requests"] == cost["model_requests"]
+            for cost in write_profiles.values()
+        )
+        and not any(
+            cost["model_errors"] for cost in [*write_profiles.values(), *profiles.values()]
+        ),
+    }
     return {
+        "acceptance": acceptance,
         "canonical": candidates,
         "physical_passages": physical_passages,
         "short_suffix_query": short,
@@ -546,6 +588,8 @@ def main():
     if source_digest() != output["source_sha256"]:
         raise RuntimeError("Fidelis source changed during the probe")
     print(json.dumps(output, indent=2, sort_keys=True))
+    if mode == "candidate" and not all(output["acceptance"].values()):
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

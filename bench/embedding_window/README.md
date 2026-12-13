@@ -23,7 +23,7 @@ Use a checkout with the passage indexing runtime. The runner snapshots its curre
 PYTHON=/path/to/venv/bin/python bench/embedding_window/run.sh candidate /path/to/scratch
 ```
 
-The candidate probe checks verbatim storage, reciprocal suffix retrieval, source span offsets, long query handling, and an as-of query with more recent distractors. It records measured embedding inputs and reported prompt tokens for the configured local client. The probe excludes the asynchronous health canary from those counts.
+The candidate probe checks verbatim storage, reciprocal suffix retrieval, source span offsets, long query handling, and an as-of query with more recent distractors. It records measured embedding inputs and reported prompt tokens for the configured local client. The probe excludes the asynchronous health canary from those counts. It emits JSON and exits with a failing status if a required candidate check fails. The one-word crowd result is diagnostic because all 24 distractors contain the same query word. The distinctive full query uses top-one acceptance when one record contains the fact and top-two acceptance when a short record repeats it.
 
 ## Examining the vector and admission mechanisms
 
