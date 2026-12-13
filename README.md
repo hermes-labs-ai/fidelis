@@ -67,7 +67,11 @@ This example uses local Ollama embeddings to find the saved note. Look for both 
 
 ## Connect an agent
 
-Once the note is retrievable locally, install the MCP connection for your client:
+Once the note is retrievable locally, install the MCP connection for your client.
+The stable [0.2.0 MCP tools](https://github.com/hermes-labs-ai/fidelis/blob/v0.2.0/src/fidelis/mcp_server.py#L108-L140)
+return only the first 300 characters of each match in `fidelis_recall` and
+`fidelis_query`. The Atlas example fits. For longer notes, check the original
+before acting. A correction or retry condition can fall outside the excerpt.
 
 ```bash
 fidelis mcp install --client codex
