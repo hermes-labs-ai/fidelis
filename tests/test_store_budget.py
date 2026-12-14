@@ -1420,6 +1420,40 @@ def queued_source(memory, text, *, kind="store", **kwargs):
     return rid, path
 
 
+def test_pending_retry_compares_only_retained_metadata(tmp_path):
+    memory = memory_for(tmp_path, 3)
+    text = "Synthetic pending record with a retained source and ignored client label."
+    metadata = {"source": "first", "label": "ignored"}
+    memory.embedding_model.fail = True
+    queued = degrade.safe_add(memory, text, "agent", kind="store", metadata=metadata)
+    memory.embedding_model.fail = False
+    retry = degrade.safe_add(memory, text, "agent", kind="store", metadata=metadata)
+    assert retry["status"] == "queued" and retry["id"] == queued["id"]
+    assert not memory.vector_store.rows
+    other = degrade.safe_add(memory, text, "agent", kind="store", metadata={"source": "second"})
+    assert other["status"] == "stored"
+    assert degrade.replay_queue(memory, "agent")["replayed"] == 1
+    assert set(memory.vector_store.rows) == {queued["id"], other["id"]}
+
+
+def test_retirement_conflict_does_not_block_next_source(tmp_path):
+    memory = memory_for(tmp_path, 4, store=RejectingStore())
+    _, first = queued_source(memory, "Synthetic rejected fact")
+    rec = json.loads(first.read_text())
+    first.unlink()
+    first = first.with_name("000-first.json")
+    first.write_text(json.dumps(dict(rec, attempts=degrade.MAX_ATTEMPTS - 1)))
+    dead = degrade._dead_dir() / first.name
+    dead.parent.mkdir(exist_ok=True)
+    dead.write_bytes(b"previous dead letter")
+    rid, second = queued_source(memory, "Synthetic unrelated healthy retained source.")
+    second.rename(second.with_name("zzz-second.json"))
+    stats = degrade.replay_queue(memory, "agent")
+    assert stats["failed"] == stats["remaining"] == stats["replayed"] == 1
+    assert first.exists() and dead.read_bytes() == b"previous dead letter"
+    assert list(memory.vector_store.rows) == [rid]
+
+
 def test_interrupted_verbatim_nonwrite_releases_attempt_and_target(tmp_path):
     memory = memory_for(tmp_path)
     rid, path = queued_source(memory, "Synthetic interrupted store before persistence.")

@@ -435,6 +435,8 @@ def safe_add(
     if budget is not None:
         memory, audit = budget.guard(memory)
     relation_enabled = relation_envelopes_enabled()
+    # Pending identity must match exactly what the queue will preserve.
+    queue_metadata = metadata if relation_enabled else (_declared_temporal(metadata) or None)
     requested_id = record_id if relation_enabled else None
     managed_passages = passage_index(source_memory) if requested_id and audit is not None else None
     store_mid = record_id if relation_enabled and record_id else str(uuid.uuid4())
@@ -455,7 +457,7 @@ def safe_add(
                     )
                 audit.on_insert = lambda rid: _index_write(rid, temporal_fields)
                 audit.pending_check = lambda: budget.pending_normal(
-                    text, user_id, metadata, requested_id, store=audit.inner,
+                    text, user_id, queue_metadata, requested_id, store=audit.inner,
                 )
             duplicate_of = None
             if requested_id is None or (audit is not None and not managed_passages):
@@ -555,9 +557,6 @@ def safe_add(
     except Exception as e:
         if audit is not None and (audit.actions or audit.unknown or audit.held or (audit.refused and not audit.unpersisted)):
             return outcome(audit) or {"status": "rejected", "reason": "write_outcome_unknown"}
-        # Temporal declarations must survive the queue even when relation
-        # envelopes are off, or a replayed write would lose its validity window.
-        queue_metadata = metadata if relation_enabled else (_declared_temporal(metadata) or None)
         if pending_supersedes_check:
             # The existence check could not be completed (store unavailable);
             # carry the ids forward so replay_queue re-validates them before
@@ -719,7 +718,11 @@ def _replay_budgeted(memory, user_id: str, budget) -> dict:
                 rec["last_error"] = type(exc).__name__
                 _atomic_write_json(qfile, rec)
                 if rec["attempts"] >= MAX_ATTEMPTS:
-                    budget.retire(qfile)
+                    try:
+                        budget.retire(qfile)
+                    except BudgetHeld:
+                        # Leave both sources for inspection and continue the sweep.
+                        continue
                     stats["dead_lettered"] += 1
     stats["remaining"] = queued_count()
     return stats
