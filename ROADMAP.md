@@ -1,63 +1,71 @@
 # Fidelis Memory roadmap
 
-## Qualify 0.3.0 for stable release
+## Stable release and upgrades
 
-0.2.2 is the stable four-tool line. 0.3.0rc2 is the six-tool preview with
-time-aware records and complete-text passage retrieval.
+0.3.0 is the stable six-tool release. Its upgrade exercises cover 0.2.2,
+0.3.0rc1, and 0.3.0rc2. They check stable IDs, original text, correction history,
+buried evidence offsets, and recall after rollback. [Upgrade and rollback](docs/releases/0.3.0.md#upgrade-and-rollback) · [Release verification](docs/releases/0.3.0.md#verification) · [Publication run](https://github.com/hermes-labs-ai/fidelis/actions/runs/49389341053)
 
-- Install the built candidate from a fresh environment on supported macOS and
-  Ubuntu. Verify a no-credential first store and recall, then run the exact
-  release artifact through CLI and MCP with matched client and service versions.
-- Upgrade isolated stores from published 0.2.x and the earlier preview.
-  Check exact IDs, original text, source metadata, correction chains, queued
-  writes, and import checkpoints before and after. Resume an interrupted backfill.
-  Roll back to the retained package and pre-upgrade copy, then perform normal
-  reads. Preserve writes accepted after cutover in a separately verified copy.
-- Exercise long records with buried evidence, nearby distractors, historical
-  questions, and superseded decisions. Verify character offsets against the
-  canonical text across normal retrieval paths.
-- Keep release coordinates aligned across GitHub, PyPI, the MCP Registry,
-  native extensions, and public setup instructions. Verify a fresh install and
-  a real client invocation from the published artifacts.
+- Before the next stable release, verify the built artifact on supported macOS
+  and Ubuntu. Exercise a fresh store through the CLI and an MCP client with the
+  matching service. Verify that GitHub, PyPI, the MCP Registry, and native
+  extension instructions agree on the release, then repeat first use from
+  the published package.
+- For a change to stored records, index layout, or write replay, prove upgrade
+  and rollback on isolated copies. Verify exact IDs, text, sources, correction
+  chains, queued writes, and import checkpoints. Resume a backfill after an
+  interruption and verify the separately retained writes accepted after cutover.
+- For a retrieval change, check that buried evidence and historical corrections
+  resolve to exact canonical text slices through the service and MCP.
 
 ## Make the local store operable
 
-- Enforce a store-wide admission bound across direct writes, bulk imports,
-  and replay. Prove concurrent admission, duplicate handling, actionable
-  rejection, and capacity accounting after restart. [Issue #60](https://github.com/hermes-labs-ai/fidelis/issues/60)
-- Inspect an entire namespace by stable ID, original text, metadata, and
-  correction state. Recover a verified backup into a new target and prove the
-  same evidence through normal reads. [Issue #66](https://github.com/hermes-labs-ai/fidelis/issues/66)
-- Preserve the [storage and retrieval invariants](docs/storage-and-retrieval.md).
-  Change the storage layout only when an observed operational problem and the
-  recovery evidence justify it.
+- 0.3.0 ships a record budget across direct writes, imports, and replay. It
+  also ships namespace inspection, verified backup, and restore into a fresh
+  target. [Issue #60](https://github.com/hermes-labs-ai/fidelis/issues/60) ·
+  [Issue #66](https://github.com/hermes-labs-ai/fidelis/issues/66) ·
+  [Corpus commands](docs/full-reference.md#inspect-back-up-and-recover-a-local-corpus)
+- For a new admission path, prove the bound under concurrent writes, duplicate
+  retries, and restart. For a new storage layout, identify a reproduced
+  operational problem and prove exact recovery through ordinary reads before
+  adopting it. [Storage and retrieval decisions](docs/storage-and-retrieval.md)
 
 ## Improve the first integration
 
-- Walk through an isolated first use from a developer's clean environment.
-  Use diagnostics to identify an unavailable service, model, port, data
-  location, or MCP registration. Test the supported fixes through the same
-  client entry points.
+- 0.3.0 ships `fidelis demo` for isolated first use and `fidelis doctor` for
+  checking the configured service, package, and model. Reproduce each reported
+  integration failure from a clean environment and verify the fix through the
+  affected client. [Getting started](README.md#try-it-with-one-note)
 - Stage Windows foreground support when a reproduced Windows-only workflow
   warrants it. Require writer exclusion, crash recovery, clean shutdown, and
   live Ollama and MCP before qualifying a native installer.
   [Windows feasibility run](https://github.com/hermes-labs-ai/fidelis/actions/runs/49375693525)
-- Keep the measured Ollama runtime for stable. Qualify any alternate provider
-  on immutable model identity, strict overflow handling, and exact evidence
-  after index transition. Repeat the frozen retrieval and resource comparisons.
+- Qualify an alternate provider when a reproducible deployment benefit
+  warrants it. Verify immutable model identity, strict overflow handling, and
+  exact evidence after index transition. Repeat retrieval and resource
+  comparisons against the current Ollama runtime.
   [Provider comparison](https://github.com/hermes-labs-ai/fidelis/actions/runs/49374528528)
 
 ## Measure retrieval and grounded answer quality
 
-- Retain a runnable embedding-window probe and the Vault replay.
+- Use the shipped embedding-window probe and Vault replay when changing
+  passage coverage, evidence offsets, or ranking budgets.
   [Embedding probe #104](https://github.com/hermes-labs-ai/fidelis/pull/104) ·
   [Vault replay #105](https://github.com/hermes-labs-ai/fidelis/pull/105)
-- Compare frozen candidate and baseline profiles on the same question sets.
-  Publish exact source and model identities, retrieval and answer denominators,
-  failure behavior, run time, and resource use. Preserve unfavorable results
-  and identify which conclusions depend on the exposed LongMemEval-S corpus.
-  [Runner #106](https://github.com/hermes-labs-ai/fidelis/pull/106) ·
-  [Adapter comparisons #107](https://github.com/hermes-labs-ai/fidelis/pull/107)
-- Run fixed-reader synthetic cases through real default MCP recall. Report
-  exact evidence support, corrections, historical answers, and justified
-  abstention per case, including misses. [Issue #61](https://github.com/hermes-labs-ai/fidelis/issues/61)
+- Replay the fixed-reader synthetic cases through the default MCP path when
+  changing recall. Keep per-case evidence support, corrections, historical
+  answers, justified abstention, and misses. [Issue #61](https://github.com/hermes-labs-ai/fidelis/issues/61)
+- Complete the frozen 500-question matched LongMemEval-S run pinned to 0.3.0rc2
+  and verify every committed retrieval, reader, and judge row. Report tested
+  package and model identities, denominators, fidelity, grounded accuracy,
+  failures, elapsed time, and resource use. Compare identical cohorts and
+  evidence allowances.
+  Retain unfavorable results and include the published-corpus timestamp
+  sensitivity. Require complete, failure-free paired inputs before reporting
+  comparative inference. [Runner #106](https://github.com/hermes-labs-ai/fidelis/pull/106) ·
+  [Adapter comparisons #107](https://github.com/hermes-labs-ai/fidelis/pull/107) ·
+  [Reproduction](bench/frozen_lme/README.md)
+- Run future stable-package comparisons under a new frozen manifest, with a
+  separate paired replay for declared source identity. Check distinct source
+  IDs for equal text and verify exact evidence before interpreting any score
+  change.
