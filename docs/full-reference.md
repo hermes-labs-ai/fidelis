@@ -2,17 +2,10 @@
 
 ## Install and run
 
-Choose a new virtual environment path for a fresh installation. For an
+For a fresh installation, follow [Install Fidelis](../README.md#install-fidelis),
+then choose the [disposable demo](../README.md#try-it-with-one-note) or the
+[persistent service](../README.md#set-up-a-persistent-installation). For an
 existing store, follow the [upgrade procedure](releases/0.3.0.md#upgrade-and-rollback).
-
-```bash
-python3 -m venv .venv-fidelis-0.3.0
-source .venv-fidelis-0.3.0/bin/activate
-python3 -m pip install "fidelis-memory==0.3.0"
-ollama pull nomic-embed-text
-fidelis init
-fidelis mcp install --client codex
-```
 
 Use `fidelis-server` for foreground operation. Default HTTP address:
 `http://127.0.0.1:19420`. Both client and server honor `FIDELIS_PORT` before the
@@ -166,6 +159,14 @@ sidecar, to a new directory. Keep the printed SHA-256 separately from the
 backup so you can verify the copy later. The backup contains private memory
 text. Store it on trusted storage.
 
+For full installation recovery, also save the configured queue, including dead
+letters and journals, seed checkpoints and write holds, watcher ledger, and
+service and client configuration while writers are stopped. Use the
+[upgrade checklist](releases/0.3.0.md#upgrade-and-rollback) for the file paths
+and restore these from the same point in time as the native store. Keep
+importers and watchers paused during a service rehearsal. A separate candidate
+port and queue still share the account's checkpoint files.
+
 ```bash
 fidelis corpus backup --store "$store_dir" --output "$backup_dir"
 fidelis corpus restore --backup "$backup_dir" --output "$recovery_dir" \
@@ -180,13 +181,11 @@ publishes `data`, choose another new directory and retry.
 Use the returned `store` path with the original collection, namespace,
 compatible Fidelis environment, and embedding model. Before accepting writes,
 start one server against that path and check known IDs and correction history
-with `fidelis get`, then run a representative recall. Keep the original store
-and backup until those checks pass. For a release rollback, use a pre-upgrade
-backup and verify the older environment against that restored copy. Keep the
-service configuration, queue, and seed checkpoints together with the corpus
-backup they describe. When rolling back to an earlier backup, restore the
-queue and checkpoints saved at the same point before restarting writers.
-Retain any post-upgrade writes and their checkpoints in a separate copy.
+with `fidelis get`, then run a representative recall. Check replay status and
+[verify pending receipts](#seed-acknowledgements) before retrying them. Keep the
+original store and backup until those checks pass. For a release rollback, use
+a pre-upgrade backup and verify the older environment against that restored
+copy. Retain any post-upgrade writes and their checkpoints in a separate copy.
 
 Run the [synthetic upgrade and rollback proof](../scripts/verify_corpus_upgrade.py)
 with the published 0.2.2 wheel, a separate 0.3.0 environment, and local
@@ -203,6 +202,9 @@ The command is available in builds that list `embedding-backfill` in
 an isolated Python 3.10 or newer environment with `python -m pip install .`.
 The offline command uses the macOS and Linux store lease. Use matching builds
 of the service and MCP client when upgrading.
+
+For a release upgrade, verify the restored copy with the original embedding
+model first. Change models in a separate backfill and verify recall again.
 
 New verbatim writes use strict embedding windows and record the embedding
 model digest alongside their canonical vector. Recall ranks canonical vectors
@@ -415,6 +417,10 @@ Once dependencies recover, request `GET /replay` and verify the original ID with
 dead sources themselves are never automatically retried.
 
 ## MCP contracts
+
+For Claude Code with the published 0.3.0 package, use the
+[native registration in the setup guide](../README.md#connect-an-agent).
+Check its user-scope entry in Claude Code and verify tool discovery after restart.
 
 `fidelis mcp status --client CLIENT` inspects the saved registration for Claude
 Code (`claude`, the default), Codex, Cursor, Copilot CLI, Gemini CLI, or OpenClaw.

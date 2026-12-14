@@ -1,6 +1,8 @@
 # cogito-ergo — Status as of 2026-04-24
 
-One-page crystallization. If you only read one file, read this.
+> Historical snapshot from April 2026. Use the [Fidelis README](README.md) for
+> current installation and evaluation, or the [roadmap](ROADMAP.md) for the
+> current development gates.
 
 ## Bottom line
 
