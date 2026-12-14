@@ -41,11 +41,12 @@ The original dead letter remains in place. Never replay it again after success.
 A partial or unknown write exits 1 and records a hold in
 `~/.cogito/seeded_write_holds.json`. The command prints its receipt ID.
 A timeout or broken reply after possible submission also creates an unknown
-hold. The receipt identifies the destination, source and chunk and lists accepted,
-attempted and unverified record IDs when the server supplied them. The source
+hold. The private local receipt records the exact submitted text, destination,
+source and chunk. It lists accepted, attempted and unverified record IDs when
+the server supplied them. The source
 stays on hold for that destination, including on forced and legacy reruns.
 Inspect the exact receipt and look up its IDs with `fidelis get ID`. When
-the server returned no IDs, inspect the store and queue for the affected chunk.
+the server returned no IDs, use the retained text to inspect the store and queue.
 Reconcile any missing facts individually before running
 `fidelis seed --resolve-write RECEIPT_ID` against the same destination.
 Resolution lets later imports continue and preserves the skip for the original
