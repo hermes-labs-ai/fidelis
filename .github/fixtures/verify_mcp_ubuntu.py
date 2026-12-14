@@ -65,8 +65,12 @@ def service(python, home, model_url, version):
                 assert health.get("version") == version, health
                 yield port, env
                 return
+            raise RuntimeError("Fidelis did not answer the isolated readiness probe")
+        except Exception as exc:
             log.seek(0)
-            raise RuntimeError(log.read()[-2000:])
+            raise RuntimeError(
+                f"{version} isolated MCP service failed: {exc}\n{log.read()[-8000:]}"
+            ) from exc
         finally:
             if server.poll() is None:
                 server.terminate()
