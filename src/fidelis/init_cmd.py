@@ -514,49 +514,18 @@ def _install_fallback(uninstall: bool = False, **kwargs) -> int:
 
 
 def _ollama_preflight() -> int:
-    """Verify Ollama is reachable and the embed model is pulled.
+    """Check the configured Ollama endpoint and model before service install."""
+    from fidelis.config import DEFAULT_EMBED_MODEL, DEFAULT_OLLAMA_URL
+    from fidelis.diagnostics import SetupError, check_ollama
 
-    Returns 0 on success, non-zero with a one-line user-facing error otherwise.
-    Failing here saves the user from a launchd service that boots, crashes on
-    first /store, and keeps restart-looping silently. The fix is always one
-    shell command; we name it instead of leaving them to debug a daemon.
-    """
-    ollama_url = os.environ.get("COGITO_OLLAMA_URL", "http://localhost:11434")
-    embed_model = os.environ.get("COGITO_EMBED_MODEL", "nomic-embed-text")
     try:
-        with urllib.request.urlopen(f"{ollama_url}/api/tags", timeout=3) as resp:
-            if resp.status != 200:
-                print(
-                    f"ERROR: Ollama at {ollama_url} returned HTTP {resp.status}. "
-                    f"Start it with `ollama serve &` and retry.",
-                    file=sys.stderr,
-                )
-                return 2
-            payload = resp.read()
-    except (urllib.error.URLError, OSError) as e:
-        print(
-            f"ERROR: Ollama not reachable at {ollama_url} ({e}). "
-            f"Install with `brew install ollama` (macOS) or see https://ollama.com, "
-            f"then `ollama serve &` and retry.",
-            file=sys.stderr,
+        check_ollama(
+            os.environ.get("COGITO_OLLAMA_URL", DEFAULT_OLLAMA_URL),
+            os.environ.get("COGITO_EMBED_MODEL", DEFAULT_EMBED_MODEL),
         )
+    except SetupError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
         return 2
-
-    # Confirm the embed model is pulled. Cheap to check, painful to debug otherwise.
-    try:
-        import json as _json
-
-        models = _json.loads(payload).get("models", [])
-        names = {m.get("name", "").split(":")[0] for m in models}
-        if embed_model.split(":")[0] not in names:
-            print(
-                f"ERROR: Ollama is up but the embed model '{embed_model}' is not pulled. "
-                f"Run `ollama pull {embed_model}` (~280 MB, one-time) and retry.",
-                file=sys.stderr,
-            )
-            return 2
-    except (ValueError, KeyError) as e:  # noqa: silent — best-effort tag parsing
-        print(f"warning: could not parse Ollama /api/tags response ({e}); proceeding", file=sys.stderr)
     return 0
 
 

@@ -39,9 +39,10 @@ class Window:
 class WindowVector(list):
     """The leading span for legacy vector consumers, with all spans attached."""
 
-    def __init__(self, windows: list[Window]):
+    def __init__(self, windows: list[Window], model_digest: str | None = None):
         super().__init__(windows[0].vector)
         self.windows = windows
+        self.model_digest = model_digest
 
 
 def _context_overflow(exc: Exception) -> bool:
@@ -169,10 +170,12 @@ class OllamaWindows:
         return grouped
 
     def embed(self, text: str, memory_action=None) -> WindowVector:
-        return WindowVector(self.embed_many([text])[0])
+        digest = self.model_digest if self._verify_digest else None
+        return WindowVector(self.embed_many([text])[0], digest)
 
     def embed_batch(self, texts: list[str], memory_action=None) -> list[WindowVector]:
-        return [WindowVector(windows) for windows in self.embed_many(texts)]
+        digest = self.model_digest if self._verify_digest else None
+        return [WindowVector(windows, digest) for windows in self.embed_many(texts)]
 
 
 def configure_ollama_embeddings(embedding_model, *, model_revision: str | None = None):

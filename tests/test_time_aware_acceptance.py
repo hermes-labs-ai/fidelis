@@ -904,7 +904,8 @@ def test_invariant_i_mcp_store_never_claims_stored_when_not_persisted(monkeypatc
         {"status": "queued", "id": "queued-record-77",
          "reason": "ConnectionError: embedder unreachable", "queued_total": 1},
         {"status": "stored", "id": "fresh-record-99", "extracted": ["x"],
-         "recorded_at": "2026-09-20T10:00:00Z", "queued_total": 0},
+         "recorded_at": "2026-09-20T10:00:00Z", "queued_total": 0,
+         "supersedes": ["existing-record-42"]},
     ]
     calls = []
 
@@ -913,6 +914,9 @@ def test_invariant_i_mcp_store_never_claims_stored_when_not_persisted(monkeypatc
         return responses[len(calls) - 1]
 
     monkeypatch.setattr(mcp_server, "_http_post", fake_post)
+    monkeypatch.setattr(mcp_server, "_http_get", lambda path: {
+        "features": {"temporal_writes": {"valid": True, "enabled": True}},
+    })
     monkeypatch.delenv("COGITO_HERMENEUTICS_EVIDENCE_STATUS", raising=False)
 
     rejected = mcp_server._tool_store({"text": "some harness text"})
@@ -944,9 +948,16 @@ def test_invariant_i_mcp_forwards_temporal_declarations(monkeypatch):
 
     def fake_post(path, payload, timeout=30.0):
         seen.update(payload)
-        return {"status": "stored", "id": "r1", "recorded_at": "2026-09-20T10:00:00Z"}
+        return {
+            "status": "stored", "id": "r1", "recorded_at": "2026-09-20T10:00:00Z",
+            "event_at": "2026-09-01T00:00:00Z", "valid_from": "2026-09-01T00:00:00Z",
+            "valid_to": "2027-01-01T00:00:00Z", "supersedes": ["a1"], "source": "ops log",
+        }
 
     monkeypatch.setattr(mcp_server, "_http_post", fake_post)
+    monkeypatch.setattr(mcp_server, "_http_get", lambda path: {
+        "features": {"temporal_writes": {"valid": True, "enabled": True}},
+    })
     mcp_server._tool_store({
         "text": TEXT_B, "event_at": "2026-09-01", "valid_from": "2026-09-01",
         "valid_to": "2027-01-01", "supersedes": ["a1"], "source": "ops log",

@@ -1,6 +1,6 @@
 # Fidelis — agent integration guide
 
-The current pre-release is 0.3.0rc2. Install `fidelis-memory`; import and CLI names
+Install the stable `fidelis-memory==0.3.0` distribution. Import and CLI names
 remain `fidelis`. Read [README.md](README.md) and the
 [API reference](docs/full-reference.md) for setup and request shapes.
 

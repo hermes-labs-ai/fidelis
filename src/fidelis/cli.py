@@ -1,6 +1,8 @@
 """
 fidelis CLI
 
+  fidelis demo                       try one note in a temporary store
+  fidelis doctor                     check local setup and model availability
   fidelis init                       install + start service (launchd/systemd)
   fidelis watch  ~/notes             auto-ingest a directory
   fidelis mcp install                wire Claude Code MCP integration
@@ -36,6 +38,7 @@ import urllib.error
 import urllib.request
 
 from fidelis import __version__
+from fidelis.config import DEFAULT_EMBED_MODEL, DEFAULT_OLLAMA_URL
 
 
 def _base_url() -> str:
@@ -67,14 +70,16 @@ def _post(path: str, payload: dict, *, structured_errors: bool = False) -> dict:
         with urllib.request.urlopen(req, timeout=30) as resp:
             return json.loads(resp.read())
     except urllib.error.HTTPError as e:
-        if not structured_errors:
-            _server_error(e)
         try:
             body = json.loads(e.read())
         except (OSError, json.JSONDecodeError):
             body = {}
         if not isinstance(body, dict):
             body = {}
+        if path in {"/store", "/add"} and body.get("status") in {"rejected", "unknown"}:
+            return body
+        if not structured_errors:
+            _server_error(e)
         body.setdefault("error", f"fidelis-server returned HTTP {e.code}")
         return body
     except (urllib.error.URLError, OSError, json.JSONDecodeError) as e:
@@ -321,7 +326,7 @@ def _store_verbatim(text: str) -> None:
     # Verbatim store — no extraction LLM, the agent's text IS the memory.
     # Matches the MCP fidelis_store tool and the server's documented preferred write path.
     result = _post("/store", {"text": text})
-    if "error" in result:
+    if "error" in result and result.get("status") not in {"rejected", "unknown"}:
         print(f"Error: {result['error']}", file=sys.stderr)
         sys.exit(1)
     if result.get("status") == "queued":
@@ -335,9 +340,17 @@ def _store_verbatim(text: str) -> None:
         return
     if status == "rejected":
         print(f"Rejected: {result.get('reason', 'write refused')}", file=sys.stderr)
+        if result.get("attempted_ids"):
+            print("Attempted IDs: " + ", ".join(result["attempted_ids"]), file=sys.stderr)
+        if result.get("next_action"):
+            print(result["next_action"], file=sys.stderr)
         sys.exit(1)
     if status != "stored":
         print("Write outcome unknown; recall before retrying.", file=sys.stderr)
+        if result.get("attempted_ids"):
+            print("Attempted IDs: " + ", ".join(result["attempted_ids"]), file=sys.stderr)
+        if result.get("next_action"):
+            print(result["next_action"], file=sys.stderr)
         sys.exit(1)
     print(f"Stored 1 memory: {result.get('id', '?')}")
 
@@ -356,9 +369,24 @@ def cmd_add(args):
     # Off by default because fidelis's fidelity guarantee is verbatim storage;
     # only useful when cfg llm_model is a real (non-noop) extraction model.
     result = _post("/add", {"text": text})
+    if result.get("status") == "queued":
+        print(f"Queued (awaiting replay): {result.get('id', '?')}")
+        return
+    if result.get("status") in {"partial", "rejected", "unknown"}:
+        print(f"{result['status']}: {result.get('reason', 'write incomplete')}", file=sys.stderr)
+        for action in result.get("actions", []):
+            print(f"  {action.get('event')} {action.get('id')}", file=sys.stderr)
+        if result.get("attempted_ids"):
+            print("Attempted IDs: " + ", ".join(result["attempted_ids"]), file=sys.stderr)
+        print(result.get("next_action", "Inspect the outcome before retrying the input."), file=sys.stderr)
+        sys.exit(1)
     if "error" in result:
         print(f"Error: {result['error']}", file=sys.stderr)
         sys.exit(1)
+    if result.get("status") == "applied":
+        for action in result.get("actions", []):
+            print(f"Applied {action['event']}: {action['id']}")
+        return
     if result.get("degraded"):
         print(
             f"status={result.get('status', 'stored')} "
@@ -384,6 +412,18 @@ def cmd_health(args):
     calibrated = "yes" if result.get("calibrated") else "no"
     has_snapshot = "yes" if result.get("snapshot") else "no"
     print(f"status: {status}  |  memories: {count}  |  version: {version}  |  calibrated: {calibrated}  |  snapshot: {has_snapshot}")
+
+
+def cmd_doctor(args):
+    from fidelis.diagnostics import doctor
+
+    raise SystemExit(doctor(_base_url(), args.config))
+
+
+def cmd_demo(args):
+    from fidelis.demo import cmd_demo as run
+
+    raise SystemExit(run(args))
 
 
 def cmd_capabilities(args):
@@ -501,6 +541,7 @@ def cmd_seed(args):
         resend_legacy=args.resend_legacy,
         adopt_legacy=args.adopt_legacy,
         retry_queued=args.retry_queued,
+        resolve_write=args.resolve_write,
     )
     if stats["errors"]:
         raise SystemExit(1)
@@ -685,6 +726,15 @@ def main():
     p_health = sub.add_parser("health", help="Check server health")
     p_health.set_defaults(func=cmd_health)
 
+    p_doctor = sub.add_parser("doctor", help="Check local service and embedding setup")
+    p_doctor.add_argument("--config", help="Configuration used by the server")
+    p_doctor.set_defaults(func=cmd_doctor)
+
+    p_demo = sub.add_parser("demo", help="Try an exact store and recall in a temporary installation")
+    p_demo.add_argument("--ollama-url", default=os.environ.get("COGITO_OLLAMA_URL", DEFAULT_OLLAMA_URL))
+    p_demo.add_argument("--model", default=os.environ.get("COGITO_EMBED_MODEL", DEFAULT_EMBED_MODEL))
+    p_demo.set_defaults(func=cmd_demo)
+
     p_capabilities = sub.add_parser(
         "capabilities",
         help="Show deterministic build, feature, schema, and invocation state",
@@ -747,16 +797,18 @@ def main():
 
     # seed
     p_seed = sub.add_parser("seed", help="Bulk-seed store from markdown/text files")
-    p_seed.add_argument("sources", nargs="+", help="Dirs or files to seed from")
+    p_seed.add_argument("sources", nargs="*", help="Dirs or files to seed from")
     p_seed.add_argument("--glob", default="*.md", help="File pattern (default: *.md)")
     p_seed.add_argument("--dry-run", action="store_true", help="Preview local chunk counts and sizes offline, without curation or writes")
     p_seed.add_argument("--force", action="store_true", help="Rescan unchanged files, skipping acknowledged items")
     recovery = p_seed.add_mutually_exclusive_group()
+    recovery.add_argument("--resolve-write", metavar="ID",
+                          help="Acknowledge a held receipt after reconciling affected records")
     recovery.add_argument("--adopt-legacy", action="store_true",
                           help="Trust older acknowledgements for this verified destination")
     recovery.add_argument("--resend-legacy", action="store_true",
-                        help="Allow resending notes whose old checkpoints lack a server URL")
-    recovery.add_argument("--retry-queued", metavar="ID",
+                        help="Allow resending notes whose old checkpoints lack a store identity")
+    p_seed.add_argument("--retry-queued", metavar="ID",
                         help="Resubmit one receipt only after confirming replay failed")
     p_seed.add_argument("--verbose", "-v", action="store_true")
     p_seed.add_argument("--delay", type=int, default=0, help="ms between /store calls (default: 0)")

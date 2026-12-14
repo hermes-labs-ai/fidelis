@@ -12,6 +12,8 @@ import os
 from pathlib import Path
 from typing import Any
 
+from fidelis.budget import DEFAULT_MAX_RECORDS
+
 
 _TECHNICAL_EXTRACTION_PROMPT = (
     "You are a Technical Memory Organizer for an AI agent workspace. "
@@ -41,6 +43,9 @@ _TECHNICAL_EXTRACTION_PROMPT = (
     "Every concrete fact matters."
 )
 
+DEFAULT_OLLAMA_URL = "http://localhost:11434"
+DEFAULT_EMBED_MODEL = "nomic-embed-text"
+
 _DEFAULTS: dict[str, Any] = {
     "port": 19420,
     # Storage namespace, not an authenticated identity. The server binds one
@@ -61,10 +66,11 @@ _DEFAULTS: dict[str, Any] = {
     # Hybrid retrieval tuning (see cogito.recall_hybrid)
     "hybrid_cosine_weight": 0.7,
     "store_path": str(Path.home() / ".cogito" / "store"),
+    "max_records": DEFAULT_MAX_RECORDS,
     "collection": "cogito_memory",
-    "ollama_url": "http://localhost:11434",
+    "ollama_url": DEFAULT_OLLAMA_URL,
     "llm_model": "qwen3.5:0.8b",
-    "embed_model": "nomic-embed-text",
+    "embed_model": DEFAULT_EMBED_MODEL,
     "vocab_map": {},
     "calibrate_model": "qwen3.5:0.8b",
     "custom_fact_extraction_prompt": _TECHNICAL_EXTRACTION_PROMPT,
@@ -94,6 +100,7 @@ _ENV_MAP = {
     "COGITO_FLAGSHIP_TIMEOUT_MS": ("flagship_timeout_ms", int),
     "COGITO_HYBRID_COSINE_WEIGHT": ("hybrid_cosine_weight", float),
     "COGITO_STORE_PATH": ("store_path", str),
+    "FIDELIS_MAX_RECORDS": ("max_records", int),
     "COGITO_COLLECTION": ("collection", str),
     "COGITO_OLLAMA_URL": ("ollama_url", str),
     "COGITO_LLM_MODEL": ("llm_model", str),
@@ -143,8 +150,10 @@ def load(config_path: str | Path | None = None) -> dict[str, Any]:
         if val is not None:
             try:
                 cfg[cfg_key] = cast(val)
-            except (ValueError, TypeError):  # noqa: silent — bad env var falls back to default
-                pass
+            except (ValueError, TypeError):
+                if cfg_key == "max_records":
+                    # Reject an invalid explicit admission limit while keeping reads available.
+                    cfg[cfg_key] = val
 
     # Migration warning: v0.0.8 and earlier defaulted to mistral:7b which was
     # not in the README install path. v0.0.9+ defaults to qwen3.5:0.8b. Warn

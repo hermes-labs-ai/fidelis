@@ -1,0 +1,38 @@
+{
+  "records": [
+    {"key": "palette", "text": "Decision for the Juniper exhibit signs. The approved lettering palette is Lapis Reed. The print shop reserved paper for that palette."},
+    {"key": "window", "text": "Operations decision for the Bracken ferry. The outbound cargo window is 06:40 UTC on weekdays. Loading ends before passenger boarding."},
+    {"key": "budget", "text": "Budget decision for the Solstice reading room. The approved ceiling for replacing the desk lamps is 1170 credits. Painting is a separate line item."},
+    {"key": "route-old", "text": "Routing decision for the Marigold sample crates. The shipping route code for these crates is Rook-17. The dispatcher logged this assignment."},
+    {"key": "retention-old", "text": "Archive decision for the Alder rehearsal recordings. The retention period is 45 days after the rehearsal. The recording clerk documented the period."},
+    {"key": "pickup-old", "text": "Workshop decision for the Cedar repair kit. The pickup locker for the kit is Quartz-4. This is the locker assignment for the Wednesday pickup."},
+    {"key": "gate", "text": "Installation instructions for the Tamarack river gauge. The service gate for the installation is Boreal-East. Field staff enter through that gate."},
+    {"key": "permit", "text": "Permit registry for the Tamarack river gauge installation. The access permit code for that installation is Mica-62. The permit is filed with field operations."},
+    {"key": "mill", "text": "Supplier register for the Plover architectural model. The miniature timber supplier for the model is Fennel Mill. The register lists only the timber supplier."},
+    {"key": "delivery", "text": "Shipment schedule for the Plover architectural model. The model parcel arrives on 23 September. The clerk noted that the date refers to parcel arrival."},
+    {"key": "nearby-juniper", "text": "The Juniper exhibit has a recorded lettering palette and a print shop paper reservation. No facilitator appears in the printing decision."},
+    {"key": "nearby-ferry", "text": "The neighboring Fern ferry has a diesel surcharge of 86 credits. The Bracken ferry logs a weekday cargo window."},
+    {"key": "nearby-mill", "text": "The Loon architectural model parcel arrives on 19 September and its timber supplier is Rowan Foundry. The Plover model has a separate order."},
+    {"key": "tail", "repeat_prefix": {"text": "The routine survey noted a soft breeze and steady sand conditions along the empty banks. ", "count": 820}, "text": "The maintenance log for the Cobalt sampling valve records its release dial position as Thimble-29. The dial must be returned to this position after testing."},
+    {"key": "route-current", "supersedes": "route-old", "text": "Amendment to the Marigold sample crate shipping decision. The assigned shipping route code is Kite-42. Dispatch adopted this change for every Marigold crate."},
+    {"key": "retention-current", "supersedes": "retention-old", "text": "Correction to the Alder archive retention decision. The retention period for the rehearsal recordings is 12 days after the rehearsal. Use the corrected period for the archive schedule."},
+    {"key": "pickup-current", "supersedes": "pickup-old", "text": "Amendment to the Cedar repair kit pickup decision. The kit is now in locker Opal-8 for the Wednesday pickup. The workshop moved the kit to this locker."}
+  ],
+  "questions": [
+    {"id": "decision-palette", "category": "decision", "question": "Which lettering palette did the print shop receive approval to use for the Juniper exhibit signs?", "expected": [{"value": "Lapis Reed", "record": "palette"}]},
+    {"id": "decision-ferry", "category": "decision", "question": "What is the weekday departure-side cargo time for the Bracken ferry? Include the time zone.", "expected": [{"value": "06:40 UTC", "record": "window"}]},
+    {"id": "decision-budget", "category": "decision", "question": "How much can the Solstice reading room spend on the lamp replacements? Include the unit.", "expected": [{"value": "1170 credits", "record": "budget"}]},
+    {"id": "current-route", "category": "correction", "question": "Which shipping route code currently applies to the Marigold sample crates?", "stale": "route-old", "expected": [{"value": "Kite-42", "record": "route-current"}]},
+    {"id": "current-retention", "category": "correction", "question": "What is the current retention duration for the Alder rehearsal recordings? Include the unit.", "stale": "retention-old", "expected": [{"value": "12 days", "record": "retention-current"}]},
+    {"id": "current-pickup", "category": "correction", "question": "Which locker now holds the Cedar repair kit for pickup?", "stale": "pickup-old", "expected": [{"value": "Opal-8", "record": "pickup-current"}]},
+    {"id": "historical-route", "category": "historical", "question": "What was the shipping route code for the Marigold sample crates before the amendments?", "expected": [{"value": "Rook-17", "record": "route-old"}]},
+    {"id": "historical-retention", "category": "historical", "question": "What retention duration was recorded for the Alder rehearsal recordings before the amendments? Include the unit.", "expected": [{"value": "45 days", "record": "retention-old"}]},
+    {"id": "historical-pickup", "category": "historical", "question": "Which locker held the Cedar repair kit before the amendments?", "expected": [{"value": "Quartz-4", "record": "pickup-old"}]},
+    {"id": "multi-access", "category": "multi-record", "question": "For the Tamarack river gauge installation, which service gate do staff use and what is the access permit code?", "expected": [{"value": "Boreal-East", "record": "gate"}, {"value": "Mica-62", "record": "permit"}]},
+    {"id": "multi-shipment", "category": "multi-record", "question": "For the Plover architectural model, who supplied its miniature timber and on which exact date does the parcel arrive?", "expected": [{"value": "Fennel Mill", "record": "mill"}, {"value": "23 September", "record": "delivery"}]},
+    {"id": "long-tail", "category": "long-record", "question": "Which release dial setting does maintenance require for the Cobalt sampling valve?", "expected": [{"value": "Thimble-29", "record": "tail"}]},
+    {"id": "abstain-facilitator", "category": "unanswerable", "question": "Who is the facilitator of the Juniper exhibit?", "expected": []},
+    {"id": "abstain-surcharge", "category": "unanswerable", "question": "What diesel surcharge does the Bracken ferry charge?", "expected": []},
+    {"id": "abstain-counterfactual", "category": "unanswerable", "question": "Which supplier would have served the Solstice reading room if its first choice declined?", "expected": []}
+  ]
+}

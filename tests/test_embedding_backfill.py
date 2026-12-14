@@ -18,8 +18,8 @@ from fidelis import embedding_backfill
 from fidelis.chroma_offline import offline_settings
 from fidelis.cli import main
 from fidelis.embedding_backfill import BackfillError, run_embedding_backfill
-from fidelis.embedding_windows import OllamaWindows
-from fidelis.passage_index import PassageIndex, dense_coverage, lexical_gap_collection_name
+from fidelis.embedding_windows import OllamaWindows, Window, WindowVector
+from fidelis.passage_index import PassageIndex, PassageVectorStore, dense_coverage, lexical_gap_collection_name
 from fidelis.passage_lexical import LexicalPassages
 from fidelis.store_lease import StoreBusyError, store_lease
 
@@ -39,12 +39,7 @@ def _client(store):
     try:
         yield client
     finally:
-        close = getattr(client, "close", None)
-        if close is not None:
-            close()
-        else:
-            client._system.stop()
-            client._identifier_to_system.pop(client._identifier, None)
+        embedding_backfill._close_persistent_client(client)
 
 
 def _insert(collection, record_id, text, *, vector=(1.0, 0.0), user=USER):
@@ -141,7 +136,7 @@ def _canonical_rows(path):
         collection = client.get_collection(COLLECTION, embedding_function=None)
         rows = collection.get(include=["metadatas", "documents", "embeddings"])
         return {
-            key: (metadata, doc, vector.tolist())
+            key: (metadata, doc, list(vector))
             for key, metadata, doc, vector in zip(
                 rows["ids"], rows["metadatas"], rows["documents"], rows["embeddings"],
             )
@@ -199,7 +194,7 @@ def test_apply_resume_preserves_source_and_namespace(store, backend, monkeypatch
     assert second["indexed"] == 1
     assert second["has_more"]
     final = _apply(store, collection_id)
-    assert final["verified_canonical"] == 1
+    assert final["indexed"] == 1 and final["verified_canonical"] == 0
     assert final["coverage"] == "complete_proven_at_backfill"
     assert final["progress"]["checked"] == 3
     assert final["has_more"] is False
@@ -222,7 +217,7 @@ def test_apply_resume_preserves_source_and_namespace(store, backend, monkeypatch
     with _client(store) as client:
         children = client.get_collection(inspection["passage_collection"], embedding_function=None)
         metadata = children.get(include=["metadatas"])["metadatas"]
-        assert {row["parent_id"] for row in metadata} == {"first", "second"}
+        assert {row["parent_id"] for row in metadata} == {"first", "second", "third"}
         assert {row["user_id"] for row in metadata} == {USER}
         assert any(row["end"] == len(LONG) for row in metadata if row["parent_id"] == "first")
         index = _active_index(client)
@@ -251,6 +246,48 @@ def _active_index(client):
     canonical = client.get_collection(COLLECTION, embedding_function=None)
     windows = OllamaWindows(None, MODEL, model_revision=DIGEST)
     return PassageIndex(SimpleNamespace(client=client, collection=canonical), windows)
+
+
+def test_untagged_short_vector_requires_active_passage_and_refreshes_old_receipt(store, backend):
+    before = _canonical_rows(store)
+    checked = _backfill(store)
+    scope = checked["collection_id"]
+    query_vector = [[1.0, 0.0]]
+    with _client(store) as client:
+        index = _active_index(client)
+        assert index.search(query_vector, USER, 10).hits == []
+        assert index.search(query_vector, USER, 10).canonical_unverified
+    assert _apply(store, scope)["coverage"] == "complete_proven_at_backfill"
+
+    # Simulate a previous release receipt that accepted the vector by value
+    # and left no short passage sibling.
+    checkpoint = embedding_backfill._checkpoint_path(store, scope, USER, index.windows.revision)
+    version_one = json.loads(checkpoint.read_text())
+    version_one["version"] = 1
+    checkpoint.write_text(json.dumps(version_one))
+    assert _backfill(store)["progress"]["checked"] == 0
+    with _client(store) as client:
+        index = _active_index(client)
+        index.collection.delete(where={"parent_id": "third"})
+    assert _apply(store, scope)["coverage"] == "complete_proven_at_backfill"
+    with _client(store) as client:
+        index = _active_index(client)
+        result = index.search(query_vector, USER, 10)
+        chosen = next(hit for hit in result.hits if hit.id == "third")
+        assert chosen.score_source == "dense"
+        assert chosen.matched_spans[0]["text"] == chosen.payload["data"]
+        assert result.canonical_unverified
+        windows = WindowVector([Window(0, 5, query_vector[0])], DIGEST)
+        adapter = PassageVectorStore(index.vector_store, index)
+        inferred_context = adapter.search("query", windows, top_k=10, filters={"user_id": USER})
+        historical_hit = next(hit for hit in inferred_context if hit.id == "third")
+        assert historical_hit.payload == chosen.payload
+        assert historical_hit.score == chosen.score
+        assert adapter.search("query", windows, filters={"user_id": USER, "run_id": "other"}) == []
+        assert embedding_backfill.historical_embedding_coverage(
+            store, index, USER,
+        ) == "complete_proven_at_backfill"
+    assert _canonical_rows(store) == before
 
 
 def test_live_and_offline_proof_survive_an_unrelated_collection_write(store, backend):
@@ -624,7 +661,7 @@ def test_deleted_passages_invalidate_complete_checkpoint(store, backend):
     repaired = _apply(store, collection_id)
     assert repaired["coverage"] == "complete_proven_at_backfill"
     assert repaired["indexed"] == 1
-    assert repaired["already_indexed"] == 1
+    assert repaired["already_indexed"] == 2
 
 
 def test_restarts_reuse_committed_passages_without_checkpoint(store, backend, monkeypatch):
