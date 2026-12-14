@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- Bound retained records across local writes and queue replay with a configurable
+  `max_records` limit. At capacity, verified duplicates remain available and new
+  records or corrections receive an actionable refusal.
+- Report which optional extraction actions persisted when a write completes
+  only in part. Keep deferred source IDs stable through replay and restart.
+
 ## 0.3.0rc2
 
 - Preview seed chunk counts offline with `--dry-run`, even with a curator configured.

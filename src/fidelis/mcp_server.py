@@ -183,7 +183,7 @@ def _http_post(path: str, payload: dict, timeout: float = 30.0) -> dict:
         if not isinstance(body, dict):
             body = {}
         body.setdefault("http_status", e.code)
-        if "error" not in body and body.get("status") != "rejected":
+        if "error" not in body and body.get("status") not in {"rejected", "unknown"}:
             body["error"] = f"fidelis-server returned HTTP {e.code}"
         return body
     except (socket.timeout, TimeoutError):
@@ -1240,10 +1240,13 @@ def _tool_store(arguments: dict) -> str | dict:
     # Report what actually happened. Only "stored" means a vector was
     # written — a missing or unrecognised status must never default to it.
     status = res.get("status") or "unknown"
-    if status == "rejected":
+    if status in {"rejected", "unknown"}:
+        if res.get("reason") == "write_outcome_unknown":
+            return _ToolError("Write outcome unknown. Attempted IDs: " + ", ".join(res.get("attempted_ids", [])) + ". "
+                              + res.get("next_action", "Inspect the attempted ID before retrying."))
         return _ToolError(
-            f"NOT stored — rejected by write gate ({res.get('reason')}). "
-            "Nothing was written or queued."
+            f"NOT stored — rejected ({res.get('reason')}). "
+            "Nothing was written or queued. " + res.get("next_action", "")
         )
     if status == "duplicate":
         return f"already stored (identical text): {res.get('id')} — nothing new written"
@@ -1580,9 +1583,12 @@ def _tool_fidelis_correct(arguments: dict) -> str:
     if res.get("error"):
         return _ToolError(f"error: {res['error']}")
     status = res.get("status") or "unknown"
-    if status == "rejected":
+    if status in {"rejected", "unknown"}:
+        if res.get("reason") == "write_outcome_unknown":
+            return _ToolError("Correction outcome unknown. Attempted IDs: " + ", ".join(res.get("attempted_ids", [])) + ". "
+                              + res.get("next_action", "Inspect the old ID before retrying."))
         return _ToolError(
-            f"NOT stored — rejected ({res.get('reason')}). Nothing corrected."
+            f"NOT stored — rejected ({res.get('reason')}). Nothing corrected. " + res.get("next_action", "")
         )
     if status not in {"stored", "queued"}:
         return _ToolError(

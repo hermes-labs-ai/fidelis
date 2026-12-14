@@ -80,7 +80,7 @@ JSON POST requests use `Content-Type: application/json`.
 | `POST /recall_b` | `{"text":"question","limit":5}` | Legacy decomposed zero-LLM retrieval |
 | `POST /recall` | `{"text":"question","limit":5}` | Legacy retrieval with optional configured LLM filtering |
 | `POST /add` | `{"text":"raw material"}` | Optional model extraction; separate from verbatim store |
-| `POST /replay` | `{}` | Request queued-write replay |
+| `GET /replay` | — | Request queued-write replay |
 
 Retrieval requests accept `as_of` as an ISO-8601 timestamp. The normal current
 view retains historical records with explicit labels; callers should inspect
@@ -213,6 +213,8 @@ when also changing the installed Fidelis version.
 - `duplicate`: an identical existing record was found; no new record was written.
 - `rejected`: screening or validation refused the write.
 - `queued`: the write is durably awaiting replay; it has not landed in the store.
+- `unknown`: persistence could not be verified; inspect the returned attempted
+  IDs before retrying. Admission remains held until readback can resolve it.
 
 Temporal declarations matter to identity: repeating text with different validity
 or correction declarations is not necessarily an identical write. A rejected
@@ -222,6 +224,101 @@ common secret patterns and obvious noise, not all sensitive information.
 Optional `/add` extraction may preserve input verbatim if extraction returns no
 facts. Read `degraded` in the response; successful storage does not prove that
 model extraction succeeded.
+
+### Record-count budget
+
+The local server defaults to 10,000 retained records. Set `FIDELIS_MAX_RECORDS`
+or the `max_records` config key to a positive integer to change the limit.
+Admission counts the configured Chroma collection across all user namespaces,
+plus retained source records in the shared queue, including dead letters and
+terminal partial extractions. If separate collections share a disk directory,
+each configured collection has its own limit; shared queue sources count
+conservatively against each. Newly queued records are bound to their configured
+store and collection; a different server leaves those records in place. Legacy
+unscoped queue records retain their existing replay behavior. Each retained
+record uses one slot regardless of its size.
+The store's `.fidelis-store-id` metadata must travel with a whole-store backup;
+it lets the restored store recognize its queue at a new filesystem path.
+Use local store and queue filesystems with advisory locks and hard links.
+The server flushes files before publishing and synchronizes directory changes
+on POSIX systems.
+
+At the limit, new records and corrections receive `rejected` with
+`reason: "budget_exceeded"`. Verified duplicates consume no additional slot;
+their current stored text and user must match, even after a native update.
+The capacity guard permits native memory updates and deletions at the limit.
+Lowering the limit preserves existing data and holds new admissions until there
+is headroom. Reads remain available.
+
+If admission configuration or metadata cannot be initialized, readable memory
+stays available while managed writes and replay return `budget_unavailable`.
+Restore the configuration, permissions, or original store identity before
+retrying. Admission recovery is rate limited and does not block cached reads.
+Health reports `read_ready` and `write_available` separately; unavailable queue
+counts are `null`. A denied replay reports `remaining: null` without inspecting
+or modifying the queue.
+
+When relation envelopes honor an explicit caller ID, identical text addressed
+to another ID retains its own identity. Compatible live pending sources are
+preferred over dead or terminal partial matches; a terminal-only match requires
+inspection rather than automatic retry.
+An implicit-ID client may freshly store matching plain text after an untouched
+dead source's original ID is verified absent. The old source remains counted
+and unchanged; the new ID needs headroom. Dependency failure cannot requeue it.
+Inspection refusals identify `retained_ids` and the recovery instructions below.
+
+Optional extraction remains available through `/add` and `add --extract`. If only some actions persist, `/add` returns `status: "partial"`,
+the verified action IDs/events, accepted and refused counts, and a next action.
+Inspect those IDs before retrying the input. CLI partial outcomes exit nonzero.
+
+A queued verbatim record retains its ID and transfers its reserved slot
+through verified persistence. Queued extraction retains its original source
+slot while its extracted outputs require additional headroom. A partial or
+interrupted extraction with verified mutations becomes a retained dead-letter
+record for inspection. Replay leaves these terminal sources available for review.
+Unknown write readback blocks admission across restart until the actual stored
+ID can be checked. No accepted source is deleted to make room. Back up the entire
+configured store and queue together.
+
+#### Recovering a plain dead source
+
+At capacity, recover the original reservation instead of submitting a new ID.
+First stop the service **and all SDK writers**, and back up the store and queue.
+For the default service name, use `launchctl bootout gui/$(id -u)/ai.hermeslabs.fidelis-server`
+on macOS or `systemctl --user stop ai.hermeslabs.fidelis-server.service` on Linux.
+Use your installed label if customized. Inspect the selected `dead/*.json` for
+the reported ID. Only an owned verbatim source with no mutation-attempt journal,
+accepted action, partial or unknown evidence can be restored; its original
+native ID must be absent. Failed execution counters remain intact.
+
+With the service's exact configuration and environment, run this using its
+installed Python. Pass the selected source's absolute path. If the service uses
+`--config`, pass that same path to `load` below.
+
+```bash
+MEM0_TELEMETRY=False ANONYMIZED_TELEMETRY=False python - /absolute/queue/dead/SOURCE.json <<'PY'
+import sys
+from pathlib import Path
+from mem0.vector_stores.chroma import ChromaDB
+from fidelis.budget import StoreBudget
+from fidelis.config import load
+from fidelis.degrade import _queue_dir
+
+cfg = load()
+store = ChromaDB(collection_name=cfg["collection"], path=cfg["store_path"])
+budget = StoreBudget(cfg["store_path"], _queue_dir(), cfg["max_records"], cfg["collection"])
+print("Restored source:", budget.restore_source(store, Path(sys.argv[1]).expanduser().resolve()))
+PY
+```
+
+This verifies readback and preserves the exact source bytes, ID and attempt
+history. It never replaces an active file. If refused or interrupted, retain
+both paths for inspection; do not delete proof or force a partial extraction.
+Restart the default macOS service with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/ai.hermeslabs.fidelis-server.plist`,
+or use `systemctl --user start ai.hermeslabs.fidelis-server.service` on Linux.
+Once dependencies recover, request `GET /replay` and verify the original ID with
+`fidelis get ID --raw`. Background replay can then process the reactivated source;
+dead sources themselves are never automatically retried.
 
 ## MCP contracts
 

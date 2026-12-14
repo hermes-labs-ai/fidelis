@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 import uuid
 from collections.abc import Mapping
@@ -19,13 +20,28 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fidelis import write_gate
+from fidelis.budget import (
+    BudgetExceeded,
+    BudgetHeld,
+    BudgetUnavailable,
+    DuplicateRecord,
+    IdConflict,
+    PendingRecord,
+    UnavailableBudget,
+    _get,
+    _sync_directory,
+    outcome,
+    publish_exclusive,
+    rejection,
+)
 from fidelis.embedding_windows import WindowVector
 from fidelis.passage_index import ExistingRecords, RecordIDConflict, passage_index, same_record_payload
 from fidelis.relation_envelope import (
+    TRANSPORT_FIELDS_FIELD,
     ingestion_payload,
     relation_envelopes_enabled,
 )
-from fidelis.temporal import build_temporal_fields
+from fidelis.temporal import build_temporal_fields, content_sha256
 from fidelis.temporal_index import TemporalIndex, open_index
 
 MAX_ATTEMPTS = 5
@@ -187,13 +203,33 @@ def _pre_write(
 
 
 def _find_duplicate(memory, user_id: str, fields: Mapping[str, str],
-                    metadata: Mapping[str, object] | None) -> str | None:
+                    metadata: Mapping[str, object] | None, record_id: str | None = None,
+                    text: str | None = None) -> str | None:
     """Existing record id holding byte-identical text, or None.
 
     The sidecar is a cache, so a hit only counts when the store still holds
-    that row for this user — otherwise we would report a write as present
-    when nothing is persisted.
+    the same current text for this user. Native updates can leave old hash
+    metadata in both the payload and sidecar, so hash the persisted text.
     """
+    if record_id is not None:
+        try:
+            row = _get(memory.vector_store, record_id)
+        except Exception as exc:
+            raise BudgetHeld("explicit identity readback is unavailable") from exc
+        if row is None:
+            return None
+        actual = dict(row.payload)
+        expected, _ = ingestion_payload(text=text, user_id=user_id, record_id=record_id, metadata=metadata)
+        expected.update(fields)
+        try:
+            owned = set(expected) | set(json.loads(actual.get(TRANSPORT_FIELDS_FIELD, "[]")))
+        except (TypeError, ValueError) as exc:
+            raise IdConflict("stored identity has invalid envelope metadata") from exc
+        owned.update(("event_at", "valid_from", "valid_to", "supersedes_json", "source"))
+        owned.difference_update(("recorded_at", "recorded_at_source"))
+        if any(actual.get(key) != expected.get(key) for key in owned):
+            raise IdConflict("record ID already holds different evidence")
+        return record_id
     if _temporal_index is None or not fields:
         return None
     declared = _declared_temporal(metadata)
@@ -203,24 +239,32 @@ def _find_duplicate(memory, user_id: str, fields: Mapping[str, str],
         # Only a record that is still CURRENT makes a new write redundant.
         # If every copy of this text has since been superseded, storing it
         # again is a re-assertion (A -> B -> back to A), not a duplicate.
-        existing = next(
-            (rid for rid in _temporal_index.ids_by_sha(fields["content_sha256"])
-             if not _temporal_index.is_superseded(rid)),
-            None,
-        )
-        if not existing:
-            return None
-        row = memory.vector_store.get(existing)
-        payload = dict(getattr(row, "payload", None) or {})
-    except Exception:  # noqa: fail-open — an index/lookup fault must not block a write
+        candidates = _temporal_index.ids_by_sha(fields["content_sha256"])
+    except Exception:  # An index fault cannot prove a duplicate.
         return None
-    if not payload.get("data") or payload.get("user_id") != user_id:
-        return None
-    return existing
+    for existing in candidates:
+        if record_id is not None and existing != record_id:
+            continue
+        try:
+            if _temporal_index.is_superseded(existing):
+                continue
+            row = memory.vector_store.get(existing)
+            payload = dict(getattr(row, "payload", None) or {})
+            data = payload.get("data")
+            if (isinstance(data, str) and payload.get("user_id") == user_id
+                    and content_sha256(data) == fields["content_sha256"]):
+                return existing
+        except Exception:  # A stale cache hit cannot prove a duplicate.
+            continue
+    return None
 
 
-def _index_write(mid: str, fields: Mapping[str, str], result: dict | None = None) -> None:
+def _index_write(mid: str, fields: Mapping[str, str], result: dict | None = None, *, strict=False) -> None:
     if _temporal_index is None or not fields:
+        if strict and fields.get("content_sha256") and temporal_enabled():
+            raise BudgetHeld("temporal index unavailable; retain completed source")
+        return
+    if not fields.get("content_sha256"):
         return
     try:
         _temporal_index.record_write(
@@ -231,7 +275,15 @@ def _index_write(mid: str, fields: Mapping[str, str], result: dict | None = None
             valid_from=fields.get("valid_from"),
             valid_to=fields.get("valid_to"),
         )
+        if strict:
+            for path in (_temporal_index.path, Path(str(_temporal_index.path) + "-wal")):
+                if path.exists():
+                    with path.open("rb") as handle:
+                        os.fsync(handle.fileno())
+            _sync_directory(_temporal_index.path.parent)
     except Exception:  # noqa: the vector is already persisted; the index is rebuildable
+        if strict:
+            raise
         if result is not None:
             result["temporal_index"] = "failed"
 
@@ -290,8 +342,13 @@ def queue_write(
     *,
     record_id: str | None = None,
     metadata: Mapping[str, object] | None = None,
+    budget=None,
+    store=None,
+    explicit_id: bool | None = None,
 ) -> str:
     """Append a memory write to the local queue and return its id."""
+    if isinstance(budget, UnavailableBudget):
+        raise BudgetHeld("managed write admission is unavailable")
     qdir = _ensure_queue()
     mid = record_id or str(uuid.uuid4())
     rec = {
@@ -301,6 +358,17 @@ def queue_write(
     if metadata is not None:
         rec["metadata"] = dict(metadata)
     qfile = qdir / f"{int(rec['ts'])}-{mid}.json"
+    if budget is not None:
+        requested = record_id if explicit_id is not False else None
+        # Seed recovers matching dead letters by receipt suffix. A distinct
+        # nonce also keeps simultaneous sources in a shared queue separate.
+        nonce = uuid.uuid4().hex
+        receipt = f"-{mid}" if re.fullmatch(r"[A-Za-z0-9_-]{1,128}", mid) else ""
+        qfile = qdir / f"{int(rec['ts'])}-{nonce}{receipt}.json"
+        return budget.enqueue(
+            store, rec, lambda value: publish_exclusive(qfile, json.dumps(value).encode()),
+            record_id=requested,
+        )
     _atomic_write_json(qfile, rec)
     return mid
 
@@ -359,7 +427,16 @@ def safe_add(
     Raises ValueError for an invalid temporal declaration (caller maps to 400) --
     including a declared ``supersedes`` id that does not exist for this user.
     """
+    source_memory = memory
+    budget = getattr(memory, "_fidelis_budget", None)
+    if isinstance(budget, UnavailableBudget):
+        return rejection("budget_unavailable")
+    audit = None
+    if budget is not None:
+        memory, audit = budget.guard(memory)
     relation_enabled = relation_envelopes_enabled()
+    requested_id = record_id if relation_enabled else None
+    managed_passages = passage_index(source_memory) if requested_id and audit is not None else None
     store_mid = record_id if relation_enabled and record_id else str(uuid.uuid4())
     rejected, temporal_fields, pending_supersedes_check, already_superseded = _pre_write(
         text, metadata, store_mid if kind == "store" else None,
@@ -367,11 +444,24 @@ def safe_add(
     )
     if rejected is not None:
         return rejected
-    if kind == "store" and not (relation_enabled and record_id):
-        duplicate_of = _find_duplicate(memory, user_id, temporal_fields, metadata)
-        if duplicate_of is not None:
-            return {"status": "duplicate", "id": duplicate_of, "extracted": []}
     try:
+        if audit is not None and pending_supersedes_check:
+            raise OSError("supersession targets await store readback")
+        if kind == "store":
+            if audit is not None:
+                if not managed_passages:
+                    audit.duplicate_check = lambda: _find_duplicate(
+                        source_memory, user_id, temporal_fields, metadata, requested_id, text,
+                    )
+                audit.on_insert = lambda rid: _index_write(rid, temporal_fields)
+                audit.pending_check = lambda: budget.pending_normal(
+                    text, user_id, metadata, requested_id, store=audit.inner,
+                )
+            duplicate_of = None
+            if requested_id is None or (audit is not None and not managed_passages):
+                duplicate_of = _find_duplicate(memory, user_id, temporal_fields, metadata, requested_id, text)
+            if duplicate_of is not None:
+                return {"status": "duplicate", "id": duplicate_of, "extracted": []}
         if kind == "store":
             mid = store_mid
             vector = _embed_bounded(memory.embedding_model, text)
@@ -393,7 +483,7 @@ def safe_add(
                 ids=[mid],
             )
             result = {"status": "stored", "id": mid, "extracted": [text]}
-            if isinstance(vector, WindowVector) and passage_index(memory) is not None:
+            if isinstance(vector, WindowVector) and passage_index(source_memory) is not None:
                 result["embedding_coverage"] = "verified_at_write"
             if isinstance(inserted, ExistingRecords):
                 prior = inserted.payloads[mid]
@@ -415,6 +505,12 @@ def safe_add(
             _index_write(mid, temporal_fields, result)
             return result
         result = memory.add(text, user_id=user_id)
+        if audit is not None:
+            actual = outcome(audit, result)
+            if actual is not None:
+                if actual["reason"] == "backend_write_failed" and not audit.actions:
+                    raise OSError("backend writes did not persist")
+                return actual
         extracted = _usable_extracted_memories(result)
         if not extracted:
             # mem0 swallows LLM-extraction failures internally (logs "LLM
@@ -433,14 +529,26 @@ def safe_add(
             )
             result = {"status": "stored", "id": mid, "extracted": [text],
                       "degraded": "verbatim-fallback-empty-extraction"}
-            if isinstance(vector, WindowVector) and passage_index(memory) is not None:
+            if isinstance(vector, WindowVector) and passage_index(source_memory) is not None:
                 result["embedding_coverage"] = "verified_at_write"
             _index_write(mid, temporal_fields, result)
             return result
         return {"status": "stored", "extracted": extracted}
     except RecordIDConflict:
         raise
+    except IdConflict:
+        return rejection("id_conflict")
+    except PendingRecord as duplicate:
+        return {"status": "queued", "id": duplicate.record_id, "reason": "already_pending"}
+    except DuplicateRecord as duplicate:
+        return {"status": "duplicate", "id": duplicate.record_id, "extracted": []}
+    except (BudgetExceeded, BudgetUnavailable) as exc:
+        if audit is not None and (audit.actions or audit.unknown or audit.refused):
+            return outcome(audit) or {"status": "rejected", "reason": "write_outcome_unknown"}
+        return rejection("budget_exceeded" if isinstance(exc, BudgetExceeded) else "budget_unavailable", exc)
     except Exception as e:
+        if audit is not None and (audit.actions or audit.unknown or audit.held or (audit.refused and not audit.unpersisted)):
+            return outcome(audit) or {"status": "rejected", "reason": "write_outcome_unknown"}
         # Temporal declarations must survive the queue even when relation
         # envelopes are off, or a replayed write would lose its validity window.
         queue_metadata = metadata if relation_enabled else (_declared_temporal(metadata) or None)
@@ -450,17 +558,142 @@ def safe_add(
             # inserting, instead of writing an unverified supersession.
             queue_metadata = dict(queue_metadata or {})
             queue_metadata["_pending_supersedes_check"] = pending_supersedes_check
-        mid = queue_write(
-            text,
-            user_id,
-            kind=kind,
-            record_id=record_id if relation_enabled else None,
-            metadata=queue_metadata,
-        )
+        try:
+            mid = queue_write(
+                text, user_id, kind=kind,
+                record_id=store_mid if kind == "store" else record_id if relation_enabled else None,
+                metadata=queue_metadata, budget=budget,
+                store=audit.inner if audit is not None else None,
+                explicit_id=requested_id is not None,
+            )
+        except IdConflict:
+            return rejection("id_conflict")
+        except (BudgetExceeded, BudgetUnavailable) as exc:
+            return rejection("budget_exceeded" if isinstance(exc, BudgetExceeded) else "budget_unavailable", exc)
         return {"status": "queued", "id": mid, "reason": f"{type(e).__name__}: {e}"}
 
 
 def replay_queue(memory, user_id: str) -> dict:
+    budget = getattr(memory, "_fidelis_budget", None)
+    if isinstance(budget, UnavailableBudget):
+        return {**rejection("budget_unavailable"), "replayed": 0, "remaining": None,
+                "replayed_verbatim": 0, "failed": 0, "dead_lettered": 0, "partial": 0}
+    if budget is not None:
+        with budget.replay_claim():
+            return _replay_budgeted(memory, user_id, budget)
+    return _replay_queue(memory, user_id)
+
+
+def _replay_budgeted(memory, user_id: str, budget) -> dict:
+    del user_id  # Each retained item preserves its original namespace.
+    qdir = _queue_dir()
+    stats = {"replayed": 0, "remaining": 0, "replayed_verbatim": 0,
+             "failed": 0, "dead_lettered": 0, "partial": 0}
+    if not qdir.exists():
+        return stats
+    for qfile in sorted(qdir.glob("*.json")):
+        try:
+            with budget.locked():
+                if not qfile.exists():  # Another completed source may have settled it.
+                    continue
+                budget.retained(memory.vector_store)
+                rec = json.loads(qfile.read_text())
+            if rec.get("_budget_owner") not in {None, budget.owner}:
+                continue
+            if rec.get("status") == "partial":
+                with budget.locked():
+                    budget.terminal(qfile, rec.get("actions", []), rec.get("last_error", "inspect accepted IDs"))
+                stats["partial"] += 1
+                stats["dead_lettered"] += 1
+                continue
+            # Re-running extraction after any verified earlier mutation could
+            # duplicate or change an accepted subset. Preserve the source and
+            # expose a terminal partial outcome instead.
+            previous = budget.prior_actions(memory.vector_store, qfile)
+            if previous and rec.get("kind") != "store":
+                with budget.locked():
+                    budget.terminal(qfile, previous, "interrupted extraction; inspect accepted IDs before retrying")
+                stats["partial"] += 1
+                stats["dead_lettered"] += 1
+                continue
+            decision = write_gate.evaluate(str(rec.get("text") or ""), config=_gate_config)
+            if not decision.accept:
+                with budget.locked():
+                    rec["last_error"] = f"rejected: {decision.reason}"
+                    _atomic_write_json(qfile, rec)
+                    _move_to_dead(qfile)
+                stats["dead_lettered"] += 1
+                continue
+            pending = (rec.get("metadata") or {}).get("_pending_supersedes_check")
+            if pending:
+                verification, _ = budget.guard(memory)
+                unknown, _ = _supersedes_targets_exist(verification, rec["user_id"], pending)
+                if unknown:
+                    with budget.locked():
+                        rec["last_error"] = "rejected: supersession target is absent"
+                        _atomic_write_json(qfile, rec)
+                        _move_to_dead(qfile)
+                    stats["dead_lettered"] += 1
+                    continue
+            run, audit = budget.guard(memory, source=qfile, verbatim=rec.get("kind") == "store")
+            if rec.get("kind") == "store":
+                _replay_verbatim(run, rec)
+                actual = None
+            else:
+                result = None
+                try:
+                    result = run.add(rec["text"], user_id=rec["user_id"])
+                except Exception:
+                    if audit.actions or audit.unknown or audit.refused or audit.unpersisted or audit.held:
+                        actual = outcome(audit)
+                    else:
+                        actual = None
+                else:
+                    actual = outcome(audit, result)
+                if actual is None and not _usable_extracted_memories(result):
+                    # Raw extraction keeps its own source slot even when it
+                    # degrades to a single verbatim output: no speculative
+                    # transfer or deletion makes room for it.
+                    _replay_verbatim(run, rec)
+                    stats["replayed_verbatim"] += 1
+            if actual is not None:
+                if actual.get("accepted_count") or audit.unknown or actual.get("status") == "unknown":
+                    with budget.locked():
+                        budget.terminal(qfile, audit.actions, actual["reason"])
+                    stats["partial"] += 1
+                    stats["dead_lettered"] += 1
+                    continue
+                if actual["reason"] == "budget_exceeded":
+                    raise BudgetExceeded(actual["reason"])
+                if actual["reason"] == "budget_unavailable" and audit.held:
+                    raise BudgetHeld(actual["reason"])
+                if actual["reason"] == "backend_write_failed":
+                    raise OSError(actual["reason"])
+                raise BudgetUnavailable(actual["reason"])
+            with budget.locked():
+                qfile.unlink()
+                _sync_directory(qfile.parent)
+            stats["replayed"] += 1
+        except (BudgetHeld, BudgetExceeded):
+            # Store-wide holds are not execution failures of an admitted source.
+            stats["failed"] += 1
+        except Exception as exc:
+            stats["failed"] += 1
+            if not qfile.exists():
+                continue
+            with budget.locked():
+                rec = json.loads(qfile.read_text())
+                rec["attempts"] = int(rec.get("attempts", 0)) + 1
+                rec["last_error"] = type(exc).__name__
+                _atomic_write_json(qfile, rec)
+                if rec["attempts"] >= MAX_ATTEMPTS:
+                    _move_to_dead(qfile)
+                    stats["dead_lettered"] += 1
+    stats["remaining"] = queued_count()
+    return stats
+
+
+def _replay_queue(memory, user_id: str) -> dict:
     """Replay queued writes through mem0. Removes successfully replayed records.
 
     Two-stage fallback for "add"-kind items: first try the full mem0.add() path

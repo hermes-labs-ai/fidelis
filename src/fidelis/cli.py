@@ -66,14 +66,16 @@ def _post(path: str, payload: dict, *, structured_errors: bool = False) -> dict:
         with urllib.request.urlopen(req, timeout=30) as resp:
             return json.loads(resp.read())
     except urllib.error.HTTPError as e:
-        if not structured_errors:
-            _server_error(e)
         try:
             body = json.loads(e.read())
         except (OSError, json.JSONDecodeError):
             body = {}
         if not isinstance(body, dict):
             body = {}
+        if path in {"/store", "/add"} and body.get("status") in {"rejected", "unknown"}:
+            return body
+        if not structured_errors:
+            _server_error(e)
         body.setdefault("error", f"fidelis-server returned HTTP {e.code}")
         return body
     except (urllib.error.URLError, OSError, json.JSONDecodeError) as e:
@@ -320,7 +322,7 @@ def _store_verbatim(text: str) -> None:
     # Verbatim store — no extraction LLM, the agent's text IS the memory.
     # Matches the MCP fidelis_store tool and the server's documented preferred write path.
     result = _post("/store", {"text": text})
-    if "error" in result:
+    if "error" in result and result.get("status") not in {"rejected", "unknown"}:
         print(f"Error: {result['error']}", file=sys.stderr)
         sys.exit(1)
     if result.get("status") == "queued":
@@ -334,9 +336,17 @@ def _store_verbatim(text: str) -> None:
         return
     if status == "rejected":
         print(f"Rejected: {result.get('reason', 'write refused')}", file=sys.stderr)
+        if result.get("attempted_ids"):
+            print("Attempted IDs: " + ", ".join(result["attempted_ids"]), file=sys.stderr)
+        if result.get("next_action"):
+            print(result["next_action"], file=sys.stderr)
         sys.exit(1)
     if status != "stored":
         print("Write outcome unknown; recall before retrying.", file=sys.stderr)
+        if result.get("attempted_ids"):
+            print("Attempted IDs: " + ", ".join(result["attempted_ids"]), file=sys.stderr)
+        if result.get("next_action"):
+            print(result["next_action"], file=sys.stderr)
         sys.exit(1)
     print(f"Stored 1 memory: {result.get('id', '?')}")
 
@@ -355,6 +365,17 @@ def cmd_add(args):
     # Off by default because fidelis's fidelity guarantee is verbatim storage;
     # only useful when cfg llm_model is a real (non-noop) extraction model.
     result = _post("/add", {"text": text})
+    if result.get("status") == "queued":
+        print(f"Queued (awaiting replay): {result.get('id', '?')}")
+        return
+    if result.get("status") in {"partial", "rejected", "unknown"}:
+        print(f"{result['status']}: {result.get('reason', 'write incomplete')}", file=sys.stderr)
+        for action in result.get("actions", []):
+            print(f"  {action.get('event')} {action.get('id')}", file=sys.stderr)
+        if result.get("attempted_ids"):
+            print("Attempted IDs: " + ", ".join(result["attempted_ids"]), file=sys.stderr)
+        print(result.get("next_action", "Inspect the outcome before retrying the input."), file=sys.stderr)
+        sys.exit(1)
     if "error" in result:
         print(f"Error: {result['error']}", file=sys.stderr)
         sys.exit(1)
