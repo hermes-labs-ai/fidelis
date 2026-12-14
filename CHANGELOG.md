@@ -7,6 +7,8 @@
   records or corrections receive an actionable refusal.
 - Report which optional extraction actions persisted when a write completes
   only in part. Keep deferred source IDs stable through replay and restart.
+- Add a [grounded-answer benchmark](bench/mcp_grounded/README.md) that runs
+  default recall through MCP and grades exact citations, corrections, and abstention.
 
 ## 0.3.0rc2
 
