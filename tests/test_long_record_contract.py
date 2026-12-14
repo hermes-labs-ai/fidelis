@@ -10,9 +10,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from fidelis import degrade, server
+from fidelis import budget, degrade, server
 from fidelis.embedding_windows import configure_ollama_embeddings
-from fidelis.passage_index import PassageIndex, passage_index
+from fidelis.passage_index import _CANONICAL_MODEL, PassageIndex, passage_index
 from fidelis.relation_envelope import FEATURE_ENV
 
 USER = "field-notes"
@@ -43,11 +43,11 @@ class BoundedEmbedder:
         self.config = SimpleNamespace(model=MODEL, embedding_dims=4)
         self.client = SimpleNamespace(embed=self.embed_batch, list=self.list_models)
         self.fail_on = None
+        self.digest = "synthetic-revision"
         self.semantic_vectors = {}
 
-    @staticmethod
-    def list_models():
-        return {"models": [{"model": MODEL, "name": MODEL, "digest": "synthetic-revision"}]}
+    def list_models(self):
+        return {"models": [{"model": MODEL, "name": MODEL, "digest": self.digest}]}
 
     def embed(self, text, memory_action=None):
         return self.embed_input(text)
@@ -543,7 +543,8 @@ def test_query_execution_and_historical_scope_coverage_are_independent(harness):
     memory.vector_store.passage_index = PassageIndex(index.vector_store, index.windows)
     reopened = harness.ok("/query", text=CAVE_QUERY)
     assert reopened["memories"][0]["text"] == text
-    assert reopened["retrieval_coverage"]["query_coverage"] == "complete"
+    assert reopened["retrieval_coverage"]["query_coverage"] == "partial"
+    assert reopened["retrieval_coverage"]["canonical_embedding"] == "unverified"
     assert reopened["retrieval_coverage"]["historical_index"] == "legacy_unverified"
     assert reopened["retrieval_coverage"]["aggregate_coverage"] == "partial"
 
@@ -559,14 +560,16 @@ def test_verified_stable_id_retry_relearns_after_model_revision_changes(harness,
     native = old_index.vector_store.collection
     before = native.get(ids=[record_id], include=["metadatas", "embeddings"])
 
-    windows = configure_ollama_embeddings(memory.embedding_model, model_revision="updated-revision")
+    memory.embedding_model.digest = "updated-revision"
+    windows = configure_ollama_embeddings(memory.embedding_model)
     current = PassageIndex(old_index.vector_store, windows)
     memory.vector_store.passage_index = current
     assert current.collection_name != old_index.collection_name
     payload = before["metadatas"][0]
     assert current.window_count(record_id, payload) is None
     status = harness.ok("/query", text=CAVE_QUERY)["retrieval_coverage"]
-    assert status["query_coverage"] == "complete"
+    assert status["query_coverage"] == "partial"
+    assert status["canonical_embedding"] == "unverified"
     assert status["aggregate_coverage"] == "partial"
 
     retry = harness.ok("/store", text=text, id=record_id)
@@ -609,11 +612,63 @@ def test_short_lexical_scope_ignores_foreign_long_records_and_model_revision(har
     assert ids == {lexical["id"], semantic["id"]}
     assert foreign["id"] not in ids
 
-    windows = configure_ollama_embeddings(memory.embedding_model, model_revision="rotated")
+    memory.embedding_model.digest = "rotated"
+    windows = configure_ollama_embeddings(memory.embedding_model)
     current = PassageIndex(index.vector_store, windows)
     memory.vector_store.passage_index = current
     assert current.collection.count() == 0
-    assert lookup() == original
+    rotated = harness.ok("/query", text="Where is meteorquartz?", limit=2)
+    assert [item["id"] for item in rotated["memories"]] == [lexical["id"]]
+    assert rotated["memories"][0]["score_source"] == "lexical"
+    assert rotated["retrieval_coverage"]["canonical_embedding"] == "unverified"
+    assert not harness.recall("/query", CAVE_QUERY)
+
+
+def test_guarded_writes_rank_only_matching_same_dimension_embeddings(harness, monkeypatch):
+    monkeypatch.setenv(FEATURE_ENV, "1")
+    memory = harness.memory
+    budget.configure(memory, {
+        "store_path": memory.vector_store.client.get_settings().persist_directory,
+        "collection": COLLECTION,
+    }, degrade._queue_dir())
+    old = harness.store(CAVE_EVIDENCE, id="old-model")
+    assert memory.vector_store.get(old["id"]).payload[_CANONICAL_MODEL] == "synthetic-revision"
+
+    previous = passage_index(memory)
+    memory.embedding_model.digest = "replacement-revision"
+    memory.embedding_model.semantic_vectors["rhododendron"] = [0.8, 0.2, 0.0, 0.0]
+    windows = configure_ollama_embeddings(memory.embedding_model)
+    index = PassageIndex(previous.vector_store, windows)
+    memory.vector_store.passage_index = index
+    new = harness.store(FOREST_EVIDENCE, id="new-model")
+    native = index.vector_store.collection
+    assert native.get(ids=[new["id"]])["metadatas"][0][_CANONICAL_MODEL] == "replacement-revision"
+
+    # The old model's vector is a numerically perfect match for the new
+    # query. Neither normal ANN nor exact rescue may rank it.
+    for limit in (1, 5):
+        response = harness.ok("/query", text=CAVE_QUERY, limit=limit)
+        assert [item["id"] for item in response["memories"]] == [new["id"]]
+        assert response["retrieval_coverage"]["canonical_embedding"] == "unverified"
+    query_vector = memory.embedding_model.embed(CAVE_QUERY)
+    inferred_context = memory.vector_store.search(CAVE_QUERY, query_vector, filters={"user_id": USER})
+    assert [item.id for item in inferred_context] == [new["id"]]
+    assert memory.vector_store.get(old["id"]).payload["data"] == CAVE_EVIDENCE
+
+    _, guard = memory._fidelis_budget.guard(memory)
+    guard.update(old["id"], payload={"source": "metadata-only", _CANONICAL_MODEL: "replacement-revision"})
+    assert native.get(ids=[old["id"]])["metadatas"][0][_CANONICAL_MODEL] == "synthetic-revision"
+    guard.update(old["id"], payload={"data": MARSH_EVIDENCE})
+    updated = native.get(ids=[old["id"]], include=["metadatas", "embeddings"])
+    assert updated["metadatas"][0][_CANONICAL_MODEL] == "replacement-revision"
+    assert updated["metadatas"][0]["data"] == MARSH_EVIDENCE
+    assert list(updated["embeddings"][0]) == [0.0, 1.0, 0.0, 0.0]
+    assert harness.recall("/query", MARSH_QUERY, limit=1)[0]["id"] == old["id"]
+    assert not guard.unknown and not memory._fidelis_budget.uncertain.exists()
+
+    guard.update(old["id"], vector=[1.0, 0.0, 0.0, 0.0])
+    assert native.get(ids=[old["id"]])["metadatas"][0][_CANONICAL_MODEL] == ""
+    assert [item["id"] for item in harness.recall("/query", CAVE_QUERY, limit=5)] == [new["id"]]
 
 
 def test_scoped_lexical_hit_survives_canonical_dimension_mismatch(harness, monkeypatch):
@@ -627,7 +682,8 @@ def test_scoped_lexical_hit_survives_canonical_dimension_mismatch(harness, monke
         return {"embeddings": [vector[:3] for vector in prior_embed(**kwargs)["embeddings"]]}
 
     monkeypatch.setattr(embedder.client, "embed", embed)
-    windows = configure_ollama_embeddings(embedder, model_revision="new-dimensions")
+    embedder.digest = "new-dimensions"
+    windows = configure_ollama_embeddings(embedder)
     memory.vector_store.passage_index = PassageIndex(index.vector_store, windows)
     result = harness.ok("/query", text="Where is meteorquartz?", limit=1)
     assert result["memories"][0]["id"] == record["id"]

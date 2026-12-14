@@ -287,7 +287,85 @@ def test_recall_no_hits(monkeypatch):
 # ── fidelis_correct ──────────────────────────────────────────────────────
 
 
-def test_correct_happy_path_one_store_call_with_supersedes(monkeypatch):
+@pytest.fixture
+def temporal_writes_enabled(monkeypatch):
+    monkeypatch.setattr(mcp_server, "_http_get", lambda path: {
+        "features": {"temporal_writes": {"valid": True, "enabled": True}},
+    })
+
+
+@pytest.mark.parametrize("tool", [mcp_server._tool_store, mcp_server._tool_fidelis_correct])
+@pytest.mark.parametrize("capabilities, stats, diagnostic", [
+    ({"http_status": 404, "error": "not found"}, None, "matching time-aware server"),
+    ({"features": {"temporal_writes": {"valid": True, "enabled": False}}},
+     None, "COGITO_TEMPORAL_V1=1"),
+    ({"schema_version": "fidelis.runtime-capabilities/v1", "package_version": "0.3.0rc2"},
+     {"index": "unavailable"}, "active temporal index"),
+])
+def test_temporal_write_is_blocked_before_any_post(monkeypatch, tool, capabilities, stats, diagnostic):
+    def fake_get(path):
+        if path == "/capabilities":
+            return capabilities
+        assert path == "/stats" and stats is not None
+        return stats
+
+    monkeypatch.setattr(mcp_server, "_http_get", fake_get)
+    monkeypatch.setattr(mcp_server, "_http_post", lambda *_: pytest.fail("unexpected backend write"))
+    result = tool({"id": "old-id", "text": "replacement", "valid_from": "2030-01-01"})
+    assert isinstance(result, mcp_server._ToolError)
+    assert diagnostic in result
+
+
+@pytest.mark.parametrize("supersedes", [None, ["another-id"]])
+def test_temporal_ack_does_not_infer_supersession_from_request(
+    monkeypatch, temporal_writes_enabled, supersedes,
+):
+    def fake_post(path, payload):
+        if path == "/get":
+            return {"id": "old-id", "temporal": {"status": "current"}}
+        assert path == "/store"
+        receipt = {"status": "stored", "id": "new-id", "recorded_at": "2030-01-01T00:00:00Z"}
+        if supersedes is not None:
+            receipt["supersedes"] = supersedes
+        return receipt
+
+    monkeypatch.setattr(mcp_server, "_http_post", fake_post)
+    store = mcp_server._tool_store({"text": "replacement", "supersedes": ["old-id"]})
+    correct = mcp_server._tool_fidelis_correct({"id": "old-id", "text": "replacement"})
+    for result in (store, correct):
+        assert isinstance(result, mcp_server._ToolError)
+        assert "confirmation of supersedes" in result and "new-id" in result
+
+
+@pytest.mark.parametrize("version", ["0.3.0rc1", "0.3.0rc2"])
+def test_preview_temporal_source_can_be_confirmed_by_id(monkeypatch, version):
+    def fake_get(path):
+        if path == "/capabilities":
+            return {
+                "schema_version": "fidelis.runtime-capabilities/v1", "package_version": version,
+            }
+        assert path == "/stats"
+        return {"index": "ok"}
+
+    def fake_post(path, payload):
+        if path == "/store":
+            return {
+                "status": "stored", "id": "new-id", "recorded_at": "2030-01-01T00:00:00Z",
+                "valid_from": "2030-01-02T00:00:00Z",
+            }
+        assert path == "/get" and payload == {"id": "new-id"}
+        return {"id": "new-id", "source": "approved register"}
+
+    monkeypatch.setattr(mcp_server, "_http_get", fake_get)
+    monkeypatch.setattr(mcp_server, "_http_post", fake_post)
+    result = mcp_server._tool_store({
+        "text": "meeting venue", "source": "approved register", "valid_from": "2030-01-02",
+    })
+    assert not isinstance(result, mcp_server._ToolError)
+    assert "stored memory: new-id" in result
+
+
+def test_correct_happy_path_one_store_call_with_supersedes(monkeypatch, temporal_writes_enabled):
     calls = []
 
     def fake_post(path, payload, timeout=30.0):
@@ -298,7 +376,8 @@ def test_correct_happy_path_one_store_call_with_supersedes(monkeypatch):
                 "temporal": {"status": "current"},
             }
         assert path == "/store"
-        return {"status": "stored", "id": "new-id", "recorded_at": "2026-09-21T00:00:00Z"}
+        return {"status": "stored", "id": "new-id", "supersedes": payload["supersedes"],
+                "recorded_at": "2026-09-21T00:00:00Z"}
 
     monkeypatch.setattr(mcp_server, "_http_post", fake_post)
     result = mcp_server._tool_fidelis_correct({"id": "old-id", "text": "corrected text"})
@@ -312,7 +391,7 @@ def test_correct_happy_path_one_store_call_with_supersedes(monkeypatch):
     assert "old-id" in result
 
 
-def test_correct_unknown_id_is_isError_naming_the_id(monkeypatch):
+def test_correct_unknown_id_is_isError_naming_the_id(monkeypatch, temporal_writes_enabled):
     def fake_post(path, payload, timeout=30.0):
         assert path == "/get"
         return {"error": f"no record found for id {payload['id']!r}"}
@@ -324,7 +403,9 @@ def test_correct_unknown_id_is_isError_naming_the_id(monkeypatch):
     assert "no-such-id" in result
 
 
-def test_correct_already_superseded_is_explanatory_non_write_without_force(monkeypatch):
+def test_correct_already_superseded_is_explanatory_non_write_without_force(
+    monkeypatch, temporal_writes_enabled,
+):
     calls = []
 
     def fake_post(path, payload, timeout=30.0):
@@ -344,7 +425,7 @@ def test_correct_already_superseded_is_explanatory_non_write_without_force(monke
     assert calls == ["/get"], "must not write when already superseded and not forced"
 
 
-def test_correct_already_superseded_with_force_still_writes(monkeypatch):
+def test_correct_already_superseded_with_force_still_writes(monkeypatch, temporal_writes_enabled):
     calls = []
 
     def fake_post(path, payload, timeout=30.0):
@@ -354,7 +435,8 @@ def test_correct_already_superseded_with_force_still_writes(monkeypatch):
                 "id": "old-id", "text": "old text",
                 "temporal": {"status": "superseded", "superseded_by": ["current-id"]},
             }
-        return {"status": "stored", "id": "forced-id", "recorded_at": "2026-09-21T00:00:00Z"}
+        return {"status": "stored", "id": "forced-id", "supersedes": payload["supersedes"],
+                "recorded_at": "2026-09-21T00:00:00Z"}
 
     monkeypatch.setattr(mcp_server, "_http_post", fake_post)
     result = mcp_server._tool_fidelis_correct(
@@ -466,6 +548,21 @@ def test_health_isError_when_backend_down(monkeypatch):
     result = mcp_server._tool_health({})
     assert isinstance(result, mcp_server._ToolError)
     assert "unreachable" in result.lower()
+
+
+def test_health_distinguishes_legacy_missing_stats_from_index_failure(monkeypatch):
+    def fake_get(path, timeout=5.0):
+        if path == "/health":
+            return {"status": "ok", "count": 3, "version": "0.2.2"}
+        assert path == "/stats"
+        return {"http_status": 404, "error": "not found"}
+
+    monkeypatch.setattr(mcp_server, "_http_get", fake_get)
+    result = mcp_server._tool_health({})
+    assert not isinstance(result, mcp_server._ToolError)
+    assert "version: 0.2.2" in result
+    assert "unavailable on this service" in result
+    assert "FIDELIS_PORT" in result
 
 
 def test_health_stats_unavailable_is_not_isError(monkeypatch):

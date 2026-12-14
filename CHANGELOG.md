@@ -1,9 +1,27 @@
 # Changelog
 
-## [Unreleased]
+## 0.3.0
 
-- Add optional local Mem0 and Hindsight arms for the frozen LongMemEval-S
-  runner with reproducible runtime checks and partial retain diagnostics.
+- Retrieve matching passages throughout a long record while preserving its
+  original text, stable ID, provenance, and character offsets. Offline
+  backfill indexes older records without replacing canonical evidence. Report
+  the coverage of the active embedding model.
+- Expose six MCP tools for verbatim storage, correction history, time-aware
+  recall, exact lookup, recent records, and health. Verify temporal
+  acknowledgements before reporting a correction as stored.
+- Inspect, verify, and restore a stopped corpus with `fidelis corpus`. Keep the
+  offline queue and seed checkpoints with the matching backup. The
+  [upgrade and rollback guide](docs/releases/0.3.0.md#upgrade-and-rollback)
+  covers 0.2.2 and earlier previews.
+- Bound retained records across writes and queue replay. Preserve stable
+  queued IDs, report partial and unknown writes, and hold uncertain seed
+  inputs until the operator reconciles the receipt.
+- Preserve independent source attribution when different declared sources
+  contain identical text. A retry with the same source reuses the record ID.
+- Add a disposable `fidelis demo` that verifies exact store and recall.
+  `fidelis doctor` checks the service, runtime dependencies, and Ollama model.
+- Add a [grounded-answer MCP replay](bench/mcp_grounded/README.md) and local
+  Mem0 and Hindsight adapters for the frozen LongMemEval-S runner.
 
 ## 0.3.0rc2
 

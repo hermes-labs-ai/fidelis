@@ -75,14 +75,19 @@ from fidelis.cogito_hermeneutics import (
     merge_candidate_attempts,
     plan_retrieval,
 )
+from fidelis.budget import StoreBudget, UnavailableBudget, configure as configure_budget
+from fidelis.budget import seed_destination
 from fidelis.config import load, mem0_config
 from fidelis.degrade import (
+    TEMPORAL_ENV,
+    _queue_dir,
     configure_temporal,
     dead_count,
     queued_count,
     reconcile_temporal_index,
     replay_queue,
     safe_add,
+    temporal_enabled,
     temporal_index,
 )
 from fidelis.embedding_windows import configure_ollama_embeddings
@@ -130,12 +135,11 @@ from fidelis.supersession import (
     mark_ephemera,
     mark_superseded,
 )
-from fidelis.temporal import format_instant, visible_as_of
+from fidelis.temporal import DECLARATION_FIELDS, format_instant, visible_as_of
 from fidelis.temporal_recall import carry_payload, overfetch, parse_as_of, temporal_view
 
 logger = logging.getLogger("cogito.server")
 
-_TEMPORAL_STORE_KEYS = ("event_at", "valid_from", "valid_to", "supersedes", "source")
 
 
 def _hit_id(hit) -> dict:
@@ -202,6 +206,7 @@ def _runtime_capabilities(readiness: str) -> dict:
         },
         "readiness": readiness,
         "features": {
+            "temporal_writes": _feature_state(temporal_enabled),
             "bounded_inquiry": {
                 "valid": True,
                 "enabled": True,
@@ -240,6 +245,11 @@ def _validate_store_transport(data: dict, text: str) -> str | None:
         or not all(ch.isalnum() or ch in "_.:-" for ch in record_id)
     ):
         return "invalid stable id"
+    if data.get("source") is not None:
+        if not isinstance(data["source"], str):
+            return "source must be a string"
+        if not temporal_enabled():
+            return f"Temporal declarations require {TEMPORAL_ENV}=1 on the server"
     metadata = data.get("metadata")
     if metadata is None:
         return None
@@ -411,6 +421,8 @@ class MemoryHolder:
         self._memory: object | None = None
         self._last_error: Exception | None = None
         self._last_error_at: float = 0.0
+        self._admission_lock = threading.Lock()
+        self._admission_attempt_at: float | None = None
         # Minimum seconds between retry attempts after a failure. Prevents
         # a burst of concurrent requests (or a registry inspector probing
         # /query, /recall, etc. in a tight loop) from retrying `_boot` —
@@ -445,6 +457,36 @@ class MemoryHolder:
     def last_error(self) -> Exception | None:
         return self._last_error
 
+    @property
+    def write_available(self) -> bool:
+        return self.ready and not isinstance(getattr(self._memory, "_fidelis_budget", None), UnavailableBudget)
+
+    def _recover_admission(self, memory, *, wait: float = 0) -> None:
+        if self.write_available or not self._admission_lock.acquire(timeout=wait):
+            return
+        try:
+            if self.write_available:
+                return
+            now = time.monotonic()
+            if (self._admission_attempt_at is not None
+                    and now - self._admission_attempt_at < self._retry_cooldown_s):
+                return
+            self._admission_attempt_at = now
+            try:
+                configure_budget(memory, self._cfg, _queue_dir())
+            except Exception as exc:
+                memory._fidelis_budget = UnavailableBudget()
+                logger.warning("write admission unavailable: %s", type(exc).__name__)
+        finally:
+            self._admission_lock.release()
+
+    def get_for_write(self) -> object:
+        memory = self.get()
+        # A concurrent read can publish the memory and begin configuring
+        # admission before this first write reaches the same store.
+        self._recover_admission(memory, wait=5.0)
+        return memory
+
     def get(self) -> object:
         """Return the constructed Memory, building it on first call, or
         retrying no more than once per cooldown window after a failure.
@@ -471,9 +513,12 @@ class MemoryHolder:
                 # under-count the cooldown window.
                 self._last_error_at = time.monotonic()
                 raise
+            if self._cfg.get("store_path"):
+                memory._fidelis_budget = UnavailableBudget()
             self._memory = memory
             self._last_error = None
-            return memory
+        self._recover_admission(memory)
+        return memory
 
     def __getattr__(self, name):
         return getattr(self.get(), name)
@@ -629,6 +674,8 @@ def _select_cogito_evidence(
             outcome["failed_probes"]
             or outcome["rerank"] in {"failed", "partial"}
             or outcome["canonical_embedding"] == "incompatible"
+            or (outcome["canonical_embedding"] == "unverified"
+                and outcome["historical_index"] != "complete_proven_at_backfill")
             or outcome["passage_search"] == "unavailable"
             or outcome["sparse_search"] in {"failed", "incomplete"}
         ):
@@ -1157,6 +1204,12 @@ def make_handler(memory: object, cfg: dict) -> type:
             logger.debug("health: could not start index-lag probe", exc_info=True)
         return None
 
+    def _health_queue_count():
+        try:
+            return queued_count()
+        except OSError:
+            return None
+
     class Handler(BaseHTTPRequestHandler):
         prime_health = staticmethod(_prime_health)
         invalidate_health_cache = staticmethod(_invalidate_health_cache)
@@ -1193,9 +1246,10 @@ def make_handler(memory: object, cfg: dict) -> type:
                 if self.path == "/health":
                     self._json({
                         "status": "degraded" if memory.last_error else "ok",
-                        "count": -1, "queued": queued_count(),
+                        "count": -1, "queued": _health_queue_count(),
                         "index_lag": None,
                         "version": __version__, "store_loaded": False,
+                        "read_ready": False, "write_available": False,
                         "calibrated": bool(cfg.get("vocab_map")),
                         "snapshot": _snapshot_path(cfg).exists(),
                     })
@@ -1230,7 +1284,7 @@ def make_handler(memory: object, cfg: dict) -> type:
                     payload = {
                         "status": status,
                         "count": count,
-                        "queued": queued_count(),
+                        "queued": _health_queue_count(),
                         "index_lag": _cached_index_lag(),
                         "probe_age_s": probe_age,
                         "probe_refreshing": refreshing,
@@ -1246,12 +1300,28 @@ def make_handler(memory: object, cfg: dict) -> type:
                     }
                     if isinstance(memory, MemoryHolder):
                         payload["store_loaded"] = memory.ready
+                        payload["read_ready"] = memory.ready and count >= 0 and search_ok
+                        payload["write_available"] = memory.write_available
+                        if not memory.write_available:
+                            payload["status"] = "degraded"
+                    if payload["queued"] is None:
+                        payload["status"] = "degraded"
                     payload["capabilities"] = _runtime_capabilities(
                         str(payload["status"])
                     )
                     if not search_ok:
                         payload["search_error"] = search_err
                     self._json(payload)
+                elif self.path == "/seed-destination":
+                    active = memory.get_for_write() if isinstance(memory, MemoryHolder) else memory
+                    budget = getattr(active, "_fidelis_budget", None)
+                    if not isinstance(budget, StoreBudget):
+                        self._json({"error": "seed destination is unavailable"}, 503)
+                    else:
+                        self._json({
+                            "destination": seed_destination(budget.owner, user_id),
+                            "user_id": user_id,
+                        })
                 elif self.path == "/capabilities":
                     readiness, _, _, _, _, _ = _runtime_health()
                     self._json(_runtime_capabilities(readiness))
@@ -1265,8 +1335,9 @@ def make_handler(memory: object, cfg: dict) -> type:
                     # Manually drain the queue. Useful to call after fixing a
                     # transient Ollama outage. The server also auto-drains on
                     # startup and periodically via the background thread.
-                    result = replay_queue(memory, user_id=user_id)  # type: ignore
-                    self._json(result)
+                    active_memory = memory.get_for_write() if isinstance(memory, MemoryHolder) else memory
+                    result = replay_queue(active_memory, user_id=user_id)
+                    self._json(result, 503 if result.get("status") == "rejected" else 200)
                 elif self.path == "/stats":
                     # PACKET F2c: cheap, sidecar-backed store-wide counts.
                     # Deliberately a separate endpoint from /health -- /health's
@@ -1290,19 +1361,31 @@ def make_handler(memory: object, cfg: dict) -> type:
                     logger.debug("client disconnected before error response could be sent")
 
         def do_POST(self):
+            seed_route = {"/seed/store": "/store", "/seed/add": "/add"}.get(self.path)
+            write_route = seed_route or self.path
+            write_memory = memory
             if isinstance(memory, MemoryHolder):
                 try:
-                    memory.get()
+                    write_memory = memory.get_for_write() if write_route in {"/store", "/add"} else memory.get()
                 except Exception as exc:
                     logger.warning("memory store unavailable: %s", type(exc).__name__)
                     self._json({"error": "memory store unavailable"}, 503)
+                    return
+            if seed_route is not None:
+                budget = getattr(write_memory, "_fidelis_budget", None)
+                if not isinstance(budget, StoreBudget):
+                    self._json({"error": "seed destination is unavailable"}, 503)
+                    return
+                expected_destination = seed_destination(budget.owner, user_id)
+                if self.headers.get("Fidelis-Seed-Destination") != expected_destination:
+                    self._json({"error": "seed destination changed; rerun the import"}, 409)
                     return
             try:
                 data = self._read_body()
                 if data is None:
                     self._json({"error": "request body too large"}, 413)
                     return
-                if not data and self.path not in ("/add", "/store"):
+                if not data and write_route not in ("/add", "/store"):
                     self._json({"error": "invalid json"}, 400)
                     return
 
@@ -1565,7 +1648,7 @@ def make_handler(memory: object, cfg: dict) -> type:
                         **_dense_response_fields(memory, coverage),
                     })
 
-                elif self.path == "/store":
+                elif write_route == "/store":
                     # Verbatim write — agent decides content, no extraction LLM.
                     # Uses safe_add: queues locally if dependency (Ollama) is down.
                     text = data.get("text", "")
@@ -1583,7 +1666,7 @@ def make_handler(memory: object, cfg: dict) -> type:
                     # Temporal declarations are top-level request fields and
                     # are honored whether or not relation envelopes are on.
                     temporal_declared = {
-                        key: data[key] for key in _TEMPORAL_STORE_KEYS
+                        key: data[key] for key in DECLARATION_FIELDS
                         if data.get(key) is not None
                     }
                     declared_metadata.update(temporal_declared)
@@ -1593,7 +1676,7 @@ def make_handler(memory: object, cfg: dict) -> type:
                                 "collection", cfg.get("collection")
                             )
                             result = safe_add(  # type: ignore
-                                memory,
+                                write_memory,
                                 text,
                                 user_id,
                                 kind="store",
@@ -1606,22 +1689,23 @@ def make_handler(memory: object, cfg: dict) -> type:
                             )
                         elif temporal_declared:
                             result = safe_add(  # type: ignore
-                                memory, text, user_id, kind="store",
+                                write_memory, text, user_id, kind="store",
                                 metadata=temporal_declared,
                             )
                         else:
                             # Preserve the exact legacy call when nothing is declared.
-                            result = safe_add(memory, text, user_id, kind="store")  # type: ignore
+                            result = safe_add(write_memory, text, user_id, kind="store")
                     except ValueError as e:
                         # Invalid temporal declaration: fail loud, write nothing.
                         self._json({"error": str(e)}, 400)
                         return
-                    if result.get("status") == "rejected":
-                        self._json({**result, "queued_total": queued_count()}, 422)
+                    if result.get("status") in {"rejected", "unknown"}:
+                        code = 503 if result.get("reason") in {"budget_unavailable", "write_outcome_unknown"} else 422
+                        self._json({**result, "queued_total": _health_queue_count()}, code)
                         return
                     if result.get("status") != "queued":
                         _invalidate_health_cache()
-                    response = {**result, "queued_total": queued_count()}
+                    response = {**result, "queued_total": _health_queue_count()}
                     # The documented `id` argument is only honoured when relation
                     # envelopes are on (it becomes the record's stable id there);
                     # otherwise a caller-supplied id is silently replaced by a
@@ -1631,30 +1715,36 @@ def make_handler(memory: object, cfg: dict) -> type:
                         response["id_ignored"] = True
                     self._json(response)
 
-                elif self.path == "/add":
+                elif write_route == "/add":
                     # Uses safe_add: queues locally if Ollama is unreachable.
                     text = data.get("text", "")
                     if not text:
                         self._json({"error": "no text"}, 400)
                         return
-                    result = safe_add(memory, text, user_id, kind="add")  # type: ignore
-                    if result["status"] == "rejected":
-                        self._json({**result, "queued_total": queued_count()}, 422)
+                    result = safe_add(write_memory, text, user_id, kind="add")
+                    if result["status"] in {"rejected", "unknown"}:
+                        code = 503 if result.get("reason") in {"budget_unavailable", "write_outcome_unknown"} else 422
+                        self._json({**result, "queued_total": _health_queue_count()}, code)
+                    elif result["status"] == "partial":
+                        self._json({**result, "count": result["accepted_count"],
+                                    "memories": result.get("extracted", [])})
                     elif result["status"] == "queued":
                         self._json({
                             "status": "queued",
                             "id": result["id"],
                             "reason": result["reason"],
-                            "queued_total": queued_count(),
+                            "queued_total": _health_queue_count(),
                         }, 202)  # 202 Accepted: write deferred
                     else:
                         _invalidate_health_cache()
                         extracted = result.get("extracted", [])
                         resp = {
-                            "status": "stored",
+                            "status": result["status"],
                             "count": len(extracted),
                             "memories": extracted,
                         }
+                        if result.get("actions"):
+                            resp["actions"] = result["actions"]
                         if result.get("degraded"):
                             # Surface safe_add's extraction→verbatim fallback so
                             # clients can tell the user extraction did NOT run;
@@ -1745,7 +1835,7 @@ def main():
     args = parser.parse_args()
 
     cfg = load(args.config)
-    if args.port:
+    if args.port is not None:
         cfg["port"] = args.port
 
     if os.name != "posix":
@@ -1808,7 +1898,7 @@ def _serve(cfg: dict, host: str, *, keep_lease: threading.Event | None = None) -
                     # be constructed yet (Ollama still unreachable), this
                     # raises and the outer except below backs off — the
                     # queue simply waits for a later sweep, same as before.
-                    active_memory = memory.get()
+                    active_memory = memory.get_for_write()
                     result = replay_queue(active_memory, user_id=cfg["user_id"])
                     print(
                         f"[fidelis] queue sweep: replayed={result.get('replayed', 0)} "
@@ -1855,7 +1945,7 @@ def _serve(cfg: dict, host: str, *, keep_lease: threading.Event | None = None) -
         signal.signal(signal.SIGTERM, _shutdown)
         signal.signal(signal.SIGINT, _shutdown)
         replay_thread.start()
-        print(f"[fidelis] Listening on {host}:{port}", flush=True)
+        print(f"[fidelis] Listening on {host}:{httpd.server_port}", flush=True)
         httpd.serve_forever()
     finally:
         # Stop accepting requests and give queue replay its shutdown window.

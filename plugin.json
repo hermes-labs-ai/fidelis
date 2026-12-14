@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "fidelis-memory",
-  "version": "0.3.0rc2",
+  "version": "0.3.0",
   "description": "Recall locally stored agent memories through the Fidelis MCP server.",
   "author": {
     "name": "Hermes Labs",

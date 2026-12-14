@@ -1,0 +1,1473 @@
+{
+  "schema": "fidelis/mcp-grounded-v1",
+  "package": {
+    "version": "0.3.0rc2",
+    "wheel": "fidelis_memory-0.3.0rc2-py3-none-any.whl",
+    "sha256": "6281f3b389780a07f7563d2a5a7ce7becfb370097697bb8cdba8548cc719ffca"
+  },
+  "fixture_sha256": "1aa8fdee731e5370b2275bf21086ca25f664ab273553e5238ea6fc0d5f84df0e",
+  "runner_sha256": "c5eab13f11011654fb918d72aae642f70d709df1abf5f3c0376001c56df69e38",
+  "platform": "macOS-27.2.1-arm64-arm-64bit",
+  "python": "3.12.13",
+  "runtime_dependencies": {
+    "chromadb": "1.5.9",
+    "mem0ai": "2.2.1"
+  },
+  "ollama_version": "0.40.22",
+  "model_manifests": {
+    "nomic-embed-text:latest": "0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f",
+    "qwen3.5:grounded-61-q4": "6488c96fa5faab64bb65cbd30d4289e20e6130ef535a93ef9a49f42eda893ea7"
+  },
+  "reader_options": {
+    "temperature": 0,
+    "seed": 61,
+    "num_ctx": 16384,
+    "num_predict": 768
+  },
+  "mcp_protocol": "2025-06-18",
+  "as_of": "2026-12-14T18:55:37.762925Z",
+  "record_ids": {
+    "palette": "b5918f3a-ce18-4d3b-a324-73287fc65784",
+    "window": "db2c2f04-a5f3-455a-90ab-08c6ac046de0",
+    "budget": "c3836460-a02d-4c17-83ca-2b74a3f73f49",
+    "route-old": "b38e99b8-f6d3-464d-bdfb-0fcbbbe19083",
+    "retention-old": "b94dc29e-d52e-4bc6-bfd6-b2b8c70c4a08",
+    "pickup-old": "fef41ec3-3bbc-4290-bbc5-12ed61e31f9c",
+    "gate": "2c067c9e-427a-4479-985f-3fd32bcc49c2",
+    "permit": "29ac18bb-4e2b-47ee-a293-af9e6facd2e6",
+    "mill": "76670c06-8174-4954-9318-421d7c7542d1",
+    "delivery": "d36cda1d-43d7-4eb8-8d92-1d191287517c",
+    "nearby-juniper": "7d0a41a9-6461-4695-8951-56647ccbf4a2",
+    "nearby-ferry": "6417dab9-1ec2-49cc-aa13-a7d21ca52615",
+    "nearby-mill": "59c859f3-4e7a-4dae-8c0e-2e95ed38adbb",
+    "tail": "ca49db1a-3a8e-47fd-b1a3-4914c2979414",
+    "route-current": "655ca9e3-3073-4a2b-a0a8-d428c7dd0b2b",
+    "retention-current": "d73f70e8-4c9f-4bf2-9ffd-60e83cc6ea74",
+    "pickup-current": "cff0efe3-8986-4c82-8647-f59d873c0609"
+  },
+  "summary": {
+    "questions": 15,
+    "retrieval": {
+      "all_sources_retrieved": [
+        12,
+        12
+      ],
+      "all_values_visible": [
+        12,
+        12
+      ],
+      "exact_returned_spans": [
+        75,
+        75
+      ],
+      "stale_source_marked_when_returned": [
+        3,
+        3
+      ],
+      "as_of_excluded_later_corrections": [
+        3,
+        3
+      ],
+      "errors": 0
+    },
+    "mcp": {
+      "answer_correct": [
+        14,
+        15
+      ],
+      "answerable_correct": [
+        12,
+        12
+      ],
+      "grounded": [
+        14,
+        15
+      ],
+      "supported_claims": [
+        14,
+        15
+      ],
+      "current_correct": [
+        3,
+        3
+      ],
+      "historical_correct": [
+        3,
+        3
+      ],
+      "justified_abstention": [
+        2,
+        3
+      ],
+      "errors": 0,
+      "misses": [
+        "abstain-surcharge"
+      ]
+    },
+    "no_memory": {
+      "answer_correct": [
+        3,
+        15
+      ],
+      "answerable_correct": [
+        0,
+        12
+      ],
+      "grounded": [
+        3,
+        15
+      ],
+      "supported_claims": [
+        0,
+        0
+      ],
+      "current_correct": [
+        0,
+        3
+      ],
+      "historical_correct": [
+        0,
+        3
+      ],
+      "justified_abstention": [
+        3,
+        3
+      ],
+      "errors": 0,
+      "misses": [
+        "decision-palette",
+        "decision-ferry",
+        "decision-budget",
+        "current-route",
+        "current-retention",
+        "current-pickup",
+        "historical-route",
+        "historical-retention",
+        "historical-pickup",
+        "multi-access",
+        "multi-shipment",
+        "long-tail"
+      ]
+    }
+  },
+  "rows": [
+    {
+      "id": "decision-palette",
+      "category": "decision",
+      "errors": {},
+      "recall": {
+        "duration_seconds": 0.038,
+        "output_sha256": "ca40506bdd23f6465a8dfd6afba28def1689882ec3da5a40ec04767df8de7245",
+        "output_bytes": 1446,
+        "hits": [
+          {
+            "id": "b5918f3a-ce18-4d3b-a324-73287fc65784",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "7d0a41a9-6461-4695-8951-56647ccbf4a2",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "d73f70e8-4c9f-4bf2-9ffd-60e83cc6ea74",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "76670c06-8174-4954-9318-421d7c7542d1",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "c3836460-a02d-4c17-83ca-2b74a3f73f49",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          }
+        ],
+        "first_relevant_rank": 1,
+        "all_sources_retrieved": true,
+        "all_values_visible": true,
+        "exact_sources": true,
+        "stale_source_retrieved": null,
+        "stale_source_marked": null,
+        "as_of_excluded_corrections": null
+      },
+      "backend_call": {
+        "outcome": "ok",
+        "path": "/query",
+        "http_status": "200"
+      },
+      "mcp": {
+        "claims": [
+          {
+            "value": "Lapis Reed",
+            "id": "b5918f3a-ce18-4d3b-a324-73287fc65784",
+            "quote": "The approved lettering palette is Lapis Reed."
+          }
+        ],
+        "model_input_sha256": "77b54f8b7dc76148201f8527f580f7be4336f1c0f6b027b8894d45f5e67ccb46",
+        "elapsed_seconds": 6.844,
+        "prompt_tokens": 718,
+        "output_tokens": 66,
+        "grade": {
+          "correct": true,
+          "grounded": true,
+          "supported_claims": 1,
+          "claims": 1,
+          "abstained": false
+        }
+      },
+      "no_memory": {
+        "claims": [],
+        "model_input_sha256": "16eb530bf7b6d37a8caec55b7947324e5e20f94f6777e3a6eaea9ed2f42fde36",
+        "elapsed_seconds": 0.331,
+        "prompt_tokens": 133,
+        "output_tokens": 6,
+        "grade": {
+          "correct": false,
+          "grounded": false,
+          "supported_claims": 0,
+          "claims": 0,
+          "abstained": true
+        }
+      }
+    },
+    {
+      "id": "decision-ferry",
+      "category": "decision",
+      "errors": {},
+      "recall": {
+        "duration_seconds": 0.038,
+        "output_sha256": "6b5febf760cb7f9b9f1d1cb36f9c14d5758261a1e593c0701ac85c6a4d624075",
+        "output_bytes": 1432,
+        "hits": [
+          {
+            "id": "db2c2f04-a5f3-455a-90ab-08c6ac046de0",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "6417dab9-1ec2-49cc-aa13-a7d21ca52615",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "d36cda1d-43d7-4eb8-8d92-1d191287517c",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "655ca9e3-3073-4a2b-a0a8-d428c7dd0b2b",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "b38e99b8-f6d3-464d-bdfb-0fcbbbe19083",
+            "exact": true,
+            "offset": 0,
+            "state": "superseded"
+          }
+        ],
+        "first_relevant_rank": 1,
+        "all_sources_retrieved": true,
+        "all_values_visible": true,
+        "exact_sources": true,
+        "stale_source_retrieved": null,
+        "stale_source_marked": null,
+        "as_of_excluded_corrections": null
+      },
+      "backend_call": {
+        "outcome": "ok",
+        "path": "/query",
+        "http_status": "200"
+      },
+      "mcp": {
+        "claims": [
+          {
+            "value": "06:40 UTC",
+            "id": "db2c2f04-a5f3-455a-90ab-08c6ac046de0",
+            "quote": "The outbound cargo window is 06:40 UTC on weekdays."
+          }
+        ],
+        "model_input_sha256": "8e2cbfa94b3661f42678691f14a3c0b30339bba0e8f33f6e6f9570debbf1f3ff",
+        "elapsed_seconds": 1.967,
+        "prompt_tokens": 746,
+        "output_tokens": 72,
+        "grade": {
+          "correct": true,
+          "grounded": true,
+          "supported_claims": 1,
+          "claims": 1,
+          "abstained": false
+        }
+      },
+      "no_memory": {
+        "claims": [],
+        "model_input_sha256": "d3c5e2861b0ad3f0cc7b22a674877e9f472cd55bf92cdce74e83587970533160",
+        "elapsed_seconds": 0.315,
+        "prompt_tokens": 133,
+        "output_tokens": 6,
+        "grade": {
+          "correct": false,
+          "grounded": false,
+          "supported_claims": 0,
+          "claims": 0,
+          "abstained": true
+        }
+      }
+    },
+    {
+      "id": "decision-budget",
+      "category": "decision",
+      "errors": {},
+      "recall": {
+        "duration_seconds": 0.034,
+        "output_sha256": "1b09289af936647091560a8df6c72fc395e8fd6bb7fa079576a9d1ada62d6133",
+        "output_bytes": 1450,
+        "hits": [
+          {
+            "id": "c3836460-a02d-4c17-83ca-2b74a3f73f49",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "cff0efe3-8986-4c82-8647-f59d873c0609",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "76670c06-8174-4954-9318-421d7c7542d1",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "6417dab9-1ec2-49cc-aa13-a7d21ca52615",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "fef41ec3-3bbc-4290-bbc5-12ed61e31f9c",
+            "exact": true,
+            "offset": 0,
+            "state": "superseded"
+          }
+        ],
+        "first_relevant_rank": 1,
+        "all_sources_retrieved": true,
+        "all_values_visible": true,
+        "exact_sources": true,
+        "stale_source_retrieved": null,
+        "stale_source_marked": null,
+        "as_of_excluded_corrections": null
+      },
+      "backend_call": {
+        "outcome": "ok",
+        "path": "/query",
+        "http_status": "200"
+      },
+      "mcp": {
+        "claims": [
+          {
+            "value": "1170 credits",
+            "id": "c3836460-a02d-4c17-83ca-2b74a3f73f49",
+            "quote": "The approved ceiling for replacing the desk lamps is 1170 credits."
+          }
+        ],
+        "model_input_sha256": "88f2ca58b982f7eccc02e504942bfc66d0ab079b1731d0b8bb7038b10fe68f38",
+        "elapsed_seconds": 2.268,
+        "prompt_tokens": 750,
+        "output_tokens": 76,
+        "grade": {
+          "correct": true,
+          "grounded": true,
+          "supported_claims": 1,
+          "claims": 1,
+          "abstained": false
+        }
+      },
+      "no_memory": {
+        "claims": [],
+        "model_input_sha256": "9e79ea7d6522d90d7750c8554463ab0ed70deb1d18942cbb1994e7ba688925ea",
+        "elapsed_seconds": 0.432,
+        "prompt_tokens": 132,
+        "output_tokens": 6,
+        "grade": {
+          "correct": false,
+          "grounded": false,
+          "supported_claims": 0,
+          "claims": 0,
+          "abstained": true
+        }
+      }
+    },
+    {
+      "id": "current-route",
+      "category": "correction",
+      "errors": {},
+      "recall": {
+        "duration_seconds": 0.038,
+        "output_sha256": "e71f3943d5f41caa0b22d5b8dc849339f455a4db08ab788ca28ffb81414fdaad",
+        "output_bytes": 1474,
+        "hits": [
+          {
+            "id": "655ca9e3-3073-4a2b-a0a8-d428c7dd0b2b",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "d36cda1d-43d7-4eb8-8d92-1d191287517c",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "db2c2f04-a5f3-455a-90ab-08c6ac046de0",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "cff0efe3-8986-4c82-8647-f59d873c0609",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "b38e99b8-f6d3-464d-bdfb-0fcbbbe19083",
+            "exact": true,
+            "offset": 0,
+            "state": "superseded"
+          }
+        ],
+        "first_relevant_rank": 1,
+        "all_sources_retrieved": true,
+        "all_values_visible": true,
+        "exact_sources": true,
+        "stale_source_retrieved": true,
+        "stale_source_marked": true,
+        "as_of_excluded_corrections": null
+      },
+      "backend_call": {
+        "outcome": "ok",
+        "path": "/query",
+        "http_status": "200"
+      },
+      "mcp": {
+        "claims": [
+          {
+            "value": "Kite-42",
+            "id": "655ca9e3-3073-4a2b-a0a8-d428c7dd0b2b",
+            "quote": "The assigned shipping route code is Kite-42."
+          }
+        ],
+        "model_input_sha256": "c39e6cd6e15c00a4dad297f49990d0bf5ee22526a85fa95cfaffb5f28eb8c176",
+        "elapsed_seconds": 2.87,
+        "prompt_tokens": 752,
+        "output_tokens": 69,
+        "grade": {
+          "correct": true,
+          "grounded": true,
+          "supported_claims": 1,
+          "claims": 1,
+          "abstained": false
+        }
+      },
+      "no_memory": {
+        "claims": [],
+        "model_input_sha256": "f60b8f712b798dbced61df892c8ae00f74c4682ac387ca8b655ccac7a366494c",
+        "elapsed_seconds": 0.501,
+        "prompt_tokens": 128,
+        "output_tokens": 6,
+        "grade": {
+          "correct": false,
+          "grounded": false,
+          "supported_claims": 0,
+          "claims": 0,
+          "abstained": true
+        }
+      }
+    },
+    {
+      "id": "current-retention",
+      "category": "correction",
+      "errors": {},
+      "recall": {
+        "duration_seconds": 0.038,
+        "output_sha256": "bb15286e17de33c46773af8a4da154cd814e884ca41851420e0254dfcc2ae3b1",
+        "output_bytes": 1858,
+        "hits": [
+          {
+            "id": "d73f70e8-4c9f-4bf2-9ffd-60e83cc6ea74",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "29ac18bb-4e2b-47ee-a293-af9e6facd2e6",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "ca49db1a-3a8e-47fd-b1a3-4914c2979414",
+            "exact": true,
+            "offset": 72729,
+            "state": "recorded"
+          },
+          {
+            "id": "d36cda1d-43d7-4eb8-8d92-1d191287517c",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "b94dc29e-d52e-4bc6-bfd6-b2b8c70c4a08",
+            "exact": true,
+            "offset": 0,
+            "state": "superseded"
+          }
+        ],
+        "first_relevant_rank": 1,
+        "all_sources_retrieved": true,
+        "all_values_visible": true,
+        "exact_sources": true,
+        "stale_source_retrieved": true,
+        "stale_source_marked": true,
+        "as_of_excluded_corrections": null
+      },
+      "backend_call": {
+        "outcome": "ok",
+        "path": "/query",
+        "http_status": "200"
+      },
+      "mcp": {
+        "claims": [
+          {
+            "value": "12 days",
+            "id": "d73f70e8-4c9f-4bf2-9ffd-60e83cc6ea74",
+            "quote": "The retention period for the rehearsal recordings is 12 days after the rehearsal."
+          }
+        ],
+        "model_input_sha256": "1d78d25a0388049fca8bf72ce84a74cad04c926eaf9130cec4bdd058b5ca83c6",
+        "elapsed_seconds": 2.814,
+        "prompt_tokens": 820,
+        "output_tokens": 70,
+        "grade": {
+          "correct": true,
+          "grounded": true,
+          "supported_claims": 1,
+          "claims": 1,
+          "abstained": false
+        }
+      },
+      "no_memory": {
+        "claims": [],
+        "model_input_sha256": "583215ef6b6e4c39895df3b89ad899f01d6f9e75fa47368120570edfc665d90e",
+        "elapsed_seconds": 0.458,
+        "prompt_tokens": 131,
+        "output_tokens": 6,
+        "grade": {
+          "correct": false,
+          "grounded": false,
+          "supported_claims": 0,
+          "claims": 0,
+          "abstained": true
+        }
+      }
+    },
+    {
+      "id": "current-pickup",
+      "category": "correction",
+      "errors": {},
+      "recall": {
+        "duration_seconds": 0.034,
+        "output_sha256": "ceff481ea85783fbbcd441b373b9951d9f7bd30d7c7c41e4d4a66541aa118398",
+        "output_bytes": 1466,
+        "hits": [
+          {
+            "id": "cff0efe3-8986-4c82-8647-f59d873c0609",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "76670c06-8174-4954-9318-421d7c7542d1",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "59c859f3-4e7a-4dae-8c0e-2e95ed38adbb",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "db2c2f04-a5f3-455a-90ab-08c6ac046de0",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "fef41ec3-3bbc-4290-bbc5-12ed61e31f9c",
+            "exact": true,
+            "offset": 0,
+            "state": "superseded"
+          }
+        ],
+        "first_relevant_rank": 1,
+        "all_sources_retrieved": true,
+        "all_values_visible": true,
+        "exact_sources": true,
+        "stale_source_retrieved": true,
+        "stale_source_marked": true,
+        "as_of_excluded_corrections": null
+      },
+      "backend_call": {
+        "outcome": "ok",
+        "path": "/query",
+        "http_status": "200"
+      },
+      "mcp": {
+        "claims": [
+          {
+            "value": "Opal-8",
+            "id": "cff0efe3-8986-4c82-8647-f59d873c0609",
+            "quote": "The kit is now in locker Opal-8 for the Wednesday pickup."
+          }
+        ],
+        "model_input_sha256": "49e0b0c58fed59aef2d52473c13bffd57867fca5af1e2a711803c3b54c8e8380",
+        "elapsed_seconds": 2.724,
+        "prompt_tokens": 744,
+        "output_tokens": 71,
+        "grade": {
+          "correct": true,
+          "grounded": true,
+          "supported_claims": 1,
+          "claims": 1,
+          "abstained": false
+        }
+      },
+      "no_memory": {
+        "claims": [],
+        "model_input_sha256": "004896c87b6542dfc1eb9de0199777ee2222f5e65a6a2918c0ce63717f1cc51b",
+        "elapsed_seconds": 0.443,
+        "prompt_tokens": 125,
+        "output_tokens": 6,
+        "grade": {
+          "correct": false,
+          "grounded": false,
+          "supported_claims": 0,
+          "claims": 0,
+          "abstained": true
+        }
+      }
+    },
+    {
+      "id": "historical-route",
+      "category": "historical",
+      "errors": {},
+      "recall": {
+        "duration_seconds": 0.036,
+        "output_sha256": "6b029fd47510f7149c41a8cd2b0282bcaa88ac508048506dfe14df2d0c69a797",
+        "output_bytes": 1429,
+        "hits": [
+          {
+            "id": "b38e99b8-f6d3-464d-bdfb-0fcbbbe19083",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "db2c2f04-a5f3-455a-90ab-08c6ac046de0",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "d36cda1d-43d7-4eb8-8d92-1d191287517c",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "29ac18bb-4e2b-47ee-a293-af9e6facd2e6",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "76670c06-8174-4954-9318-421d7c7542d1",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          }
+        ],
+        "first_relevant_rank": 1,
+        "all_sources_retrieved": true,
+        "all_values_visible": true,
+        "exact_sources": true,
+        "stale_source_retrieved": null,
+        "stale_source_marked": null,
+        "as_of_excluded_corrections": true
+      },
+      "backend_call": {
+        "outcome": "ok",
+        "path": "/query",
+        "http_status": "200"
+      },
+      "mcp": {
+        "claims": [
+          {
+            "value": "Rook-17",
+            "id": "b38e99b8-f6d3-464d-bdfb-0fcbbbe19083",
+            "quote": "The shipping route code for these crates is Rook-17."
+          }
+        ],
+        "model_input_sha256": "11e83b2050b698e72656b6a2c17f8ca24e2dddaa0113d52b07cdf9695c8e9ca8",
+        "elapsed_seconds": 2.631,
+        "prompt_tokens": 714,
+        "output_tokens": 69,
+        "grade": {
+          "correct": true,
+          "grounded": true,
+          "supported_claims": 1,
+          "claims": 1,
+          "abstained": false
+        }
+      },
+      "no_memory": {
+        "claims": [],
+        "model_input_sha256": "bffe6b935bdfc4797771e7f6be6bd4b2d4c991ad37aa808a9d5e5640e61a4fbc",
+        "elapsed_seconds": 0.434,
+        "prompt_tokens": 131,
+        "output_tokens": 6,
+        "grade": {
+          "correct": false,
+          "grounded": false,
+          "supported_claims": 0,
+          "claims": 0,
+          "abstained": true
+        }
+      }
+    },
+    {
+      "id": "historical-retention",
+      "category": "historical",
+      "errors": {},
+      "recall": {
+        "duration_seconds": 0.045,
+        "output_sha256": "db016aa440eb69279a1fe11fe98f8b981bfe35b9f89d9057d2ee8c986e8964f2",
+        "output_bytes": 1422,
+        "hits": [
+          {
+            "id": "b94dc29e-d52e-4bc6-bfd6-b2b8c70c4a08",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "7d0a41a9-6461-4695-8951-56647ccbf4a2",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "db2c2f04-a5f3-455a-90ab-08c6ac046de0",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "29ac18bb-4e2b-47ee-a293-af9e6facd2e6",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "76670c06-8174-4954-9318-421d7c7542d1",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          }
+        ],
+        "first_relevant_rank": 1,
+        "all_sources_retrieved": true,
+        "all_values_visible": true,
+        "exact_sources": true,
+        "stale_source_retrieved": null,
+        "stale_source_marked": null,
+        "as_of_excluded_corrections": true
+      },
+      "backend_call": {
+        "outcome": "ok",
+        "path": "/query",
+        "http_status": "200"
+      },
+      "mcp": {
+        "claims": [
+          {
+            "value": "45 days",
+            "id": "b94dc29e-d52e-4bc6-bfd6-b2b8c70c4a08",
+            "quote": "The retention period is 45 days after the rehearsal."
+          }
+        ],
+        "model_input_sha256": "960cdc414e276cdaa1719b981ea26d396cc03bb10c46e876ade393f02339f5df",
+        "elapsed_seconds": 2.818,
+        "prompt_tokens": 709,
+        "output_tokens": 66,
+        "grade": {
+          "correct": true,
+          "grounded": true,
+          "supported_claims": 1,
+          "claims": 1,
+          "abstained": false
+        }
+      },
+      "no_memory": {
+        "claims": [],
+        "model_input_sha256": "223d74e9d727a47ba858fc601f5155f76b58c1ee90ee5246c170f042775b18d6",
+        "elapsed_seconds": 0.527,
+        "prompt_tokens": 133,
+        "output_tokens": 6,
+        "grade": {
+          "correct": false,
+          "grounded": false,
+          "supported_claims": 0,
+          "claims": 0,
+          "abstained": true
+        }
+      }
+    },
+    {
+      "id": "historical-pickup",
+      "category": "historical",
+      "errors": {},
+      "recall": {
+        "duration_seconds": 0.045,
+        "output_sha256": "64cf24341d1d1c256aef904b940cfcd20ee00ce6917267f5b1d4017d476eb37e",
+        "output_bytes": 1428,
+        "hits": [
+          {
+            "id": "fef41ec3-3bbc-4290-bbc5-12ed61e31f9c",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "db2c2f04-a5f3-455a-90ab-08c6ac046de0",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "76670c06-8174-4954-9318-421d7c7542d1",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "29ac18bb-4e2b-47ee-a293-af9e6facd2e6",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "c3836460-a02d-4c17-83ca-2b74a3f73f49",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          }
+        ],
+        "first_relevant_rank": 1,
+        "all_sources_retrieved": true,
+        "all_values_visible": true,
+        "exact_sources": true,
+        "stale_source_retrieved": null,
+        "stale_source_marked": null,
+        "as_of_excluded_corrections": true
+      },
+      "backend_call": {
+        "outcome": "ok",
+        "path": "/query",
+        "http_status": "200"
+      },
+      "mcp": {
+        "claims": [
+          {
+            "value": "Quartz-4",
+            "id": "fef41ec3-3bbc-4290-bbc5-12ed61e31f9c",
+            "quote": "The pickup locker for the kit is Quartz-4."
+          }
+        ],
+        "model_input_sha256": "07064d7b4d63766fb42b1af172771f3b3132da009883cfc1967d74ec2b373ae2",
+        "elapsed_seconds": 2.818,
+        "prompt_tokens": 708,
+        "output_tokens": 63,
+        "grade": {
+          "correct": true,
+          "grounded": true,
+          "supported_claims": 1,
+          "claims": 1,
+          "abstained": false
+        }
+      },
+      "no_memory": {
+        "claims": [],
+        "model_input_sha256": "f0abf25f03a97633df083883d0e1c47f51e58e4b2a9279a3840173d4577a28ca",
+        "elapsed_seconds": 0.453,
+        "prompt_tokens": 125,
+        "output_tokens": 6,
+        "grade": {
+          "correct": false,
+          "grounded": false,
+          "supported_claims": 0,
+          "claims": 0,
+          "abstained": true
+        }
+      }
+    },
+    {
+      "id": "multi-access",
+      "category": "multi-record",
+      "errors": {},
+      "recall": {
+        "duration_seconds": 0.067,
+        "output_sha256": "2521795f734b352693b20eccce627bfe13eb99be63f4cb0758584e93fb73241e",
+        "output_bytes": 1809,
+        "hits": [
+          {
+            "id": "2c067c9e-427a-4479-985f-3fd32bcc49c2",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "29ac18bb-4e2b-47ee-a293-af9e6facd2e6",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "d73f70e8-4c9f-4bf2-9ffd-60e83cc6ea74",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "ca49db1a-3a8e-47fd-b1a3-4914c2979414",
+            "exact": true,
+            "offset": 72729,
+            "state": "recorded"
+          },
+          {
+            "id": "76670c06-8174-4954-9318-421d7c7542d1",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          }
+        ],
+        "first_relevant_rank": 1,
+        "all_sources_retrieved": true,
+        "all_values_visible": true,
+        "exact_sources": true,
+        "stale_source_retrieved": null,
+        "stale_source_marked": null,
+        "as_of_excluded_corrections": null
+      },
+      "backend_call": {
+        "outcome": "ok",
+        "path": "/query",
+        "http_status": "200"
+      },
+      "mcp": {
+        "claims": [
+          {
+            "value": "Boreal-East",
+            "id": "2c067c9e-427a-4479-985f-3fd32bcc49c2",
+            "quote": "The service gate for the installation is Boreal-East."
+          },
+          {
+            "value": "Mica-62",
+            "id": "29ac18bb-4e2b-47ee-a293-af9e6facd2e6",
+            "quote": "The access permit code for that installation is Mica-62."
+          }
+        ],
+        "model_input_sha256": "020cc50fb7fdccd11d5cd926fec1b5aa6a9e6dcea54667d7c3bbc3d6ef54c62d",
+        "elapsed_seconds": 4.047,
+        "prompt_tokens": 794,
+        "output_tokens": 130,
+        "grade": {
+          "correct": true,
+          "grounded": true,
+          "supported_claims": 2,
+          "claims": 2,
+          "abstained": false
+        }
+      },
+      "no_memory": {
+        "claims": [],
+        "model_input_sha256": "a5919fbb86dbf7a4de6a86aefb24c5852441c99b6e2d4ce9e0c28886fd955465",
+        "elapsed_seconds": 0.493,
+        "prompt_tokens": 137,
+        "output_tokens": 6,
+        "grade": {
+          "correct": false,
+          "grounded": false,
+          "supported_claims": 0,
+          "claims": 0,
+          "abstained": true
+        }
+      }
+    },
+    {
+      "id": "multi-shipment",
+      "category": "multi-record",
+      "errors": {},
+      "recall": {
+        "duration_seconds": 0.04,
+        "output_sha256": "c1f6d7b2e5809ac2e7b94639b3114208823a439e817f2e52d53d3c6e71c67c3d",
+        "output_bytes": 1482,
+        "hits": [
+          {
+            "id": "d36cda1d-43d7-4eb8-8d92-1d191287517c",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "76670c06-8174-4954-9318-421d7c7542d1",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "59c859f3-4e7a-4dae-8c0e-2e95ed38adbb",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "cff0efe3-8986-4c82-8647-f59d873c0609",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "fef41ec3-3bbc-4290-bbc5-12ed61e31f9c",
+            "exact": true,
+            "offset": 0,
+            "state": "superseded"
+          }
+        ],
+        "first_relevant_rank": 1,
+        "all_sources_retrieved": true,
+        "all_values_visible": true,
+        "exact_sources": true,
+        "stale_source_retrieved": null,
+        "stale_source_marked": null,
+        "as_of_excluded_corrections": null
+      },
+      "backend_call": {
+        "outcome": "ok",
+        "path": "/query",
+        "http_status": "200"
+      },
+      "mcp": {
+        "claims": [
+          {
+            "value": "Fennel Mill",
+            "id": "76670c06-8174-4954-9318-421d7c7542d1",
+            "quote": "The miniature timber supplier for the model is Fennel Mill."
+          },
+          {
+            "value": "23 September",
+            "id": "d36cda1d-43d7-4eb8-8d92-1d191287517c",
+            "quote": "The model parcel arrives on 23 September."
+          }
+        ],
+        "model_input_sha256": "f727d7be74352cc1353379d431797a0cacc0686758bfa27ef4004c82695dc5d4",
+        "elapsed_seconds": 3.878,
+        "prompt_tokens": 759,
+        "output_tokens": 135,
+        "grade": {
+          "correct": true,
+          "grounded": true,
+          "supported_claims": 2,
+          "claims": 2,
+          "abstained": false
+        }
+      },
+      "no_memory": {
+        "claims": [],
+        "model_input_sha256": "13c2374619678319de9dd4baeb3d0c0702385e41c88b986d1b51c8ada53d5b61",
+        "elapsed_seconds": 0.566,
+        "prompt_tokens": 136,
+        "output_tokens": 6,
+        "grade": {
+          "correct": false,
+          "grounded": false,
+          "supported_claims": 0,
+          "claims": 0,
+          "abstained": true
+        }
+      }
+    },
+    {
+      "id": "long-tail",
+      "category": "long-record",
+      "errors": {},
+      "recall": {
+        "duration_seconds": 0.064,
+        "output_sha256": "de8e9a7d9645551041cc563a812a30f8d33dec97737f1c2b4f79f624205e2cfe",
+        "output_bytes": 1836,
+        "hits": [
+          {
+            "id": "ca49db1a-3a8e-47fd-b1a3-4914c2979414",
+            "exact": true,
+            "offset": 72729,
+            "state": "recorded"
+          },
+          {
+            "id": "d73f70e8-4c9f-4bf2-9ffd-60e83cc6ea74",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "2c067c9e-427a-4479-985f-3fd32bcc49c2",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "cff0efe3-8986-4c82-8647-f59d873c0609",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "fef41ec3-3bbc-4290-bbc5-12ed61e31f9c",
+            "exact": true,
+            "offset": 0,
+            "state": "superseded"
+          }
+        ],
+        "first_relevant_rank": 1,
+        "all_sources_retrieved": true,
+        "all_values_visible": true,
+        "exact_sources": true,
+        "stale_source_retrieved": null,
+        "stale_source_marked": null,
+        "as_of_excluded_corrections": null
+      },
+      "backend_call": {
+        "outcome": "ok",
+        "path": "/query",
+        "http_status": "200"
+      },
+      "mcp": {
+        "claims": [
+          {
+            "value": "Thimble-29",
+            "id": "ca49db1a-3a8e-47fd-b1a3-4914c2979414",
+            "quote": "The maintenance log for the Cobalt sampling valve records its release dial position as Thimble-29."
+          }
+        ],
+        "model_input_sha256": "ec632d43dbc1117ccc0a387b80ec4810d2c7c77e333fc5860866c858e1e97c93",
+        "elapsed_seconds": 2.931,
+        "prompt_tokens": 813,
+        "output_tokens": 81,
+        "grade": {
+          "correct": true,
+          "grounded": true,
+          "supported_claims": 1,
+          "claims": 1,
+          "abstained": false
+        }
+      },
+      "no_memory": {
+        "claims": [],
+        "model_input_sha256": "92730eee0c665feb409619f82140749c595de32e4fedc231c7f9d94ed187ef2e",
+        "elapsed_seconds": 0.42,
+        "prompt_tokens": 128,
+        "output_tokens": 6,
+        "grade": {
+          "correct": false,
+          "grounded": false,
+          "supported_claims": 0,
+          "claims": 0,
+          "abstained": true
+        }
+      }
+    },
+    {
+      "id": "abstain-facilitator",
+      "category": "unanswerable",
+      "errors": {},
+      "recall": {
+        "duration_seconds": 0.063,
+        "output_sha256": "975c88d0839279f8a721fc4ccf59bac096364ec7b873c3de6d6f3f625dc58127",
+        "output_bytes": 1461,
+        "hits": [
+          {
+            "id": "7d0a41a9-6461-4695-8951-56647ccbf4a2",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "b5918f3a-ce18-4d3b-a324-73287fc65784",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "76670c06-8174-4954-9318-421d7c7542d1",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "cff0efe3-8986-4c82-8647-f59d873c0609",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "fef41ec3-3bbc-4290-bbc5-12ed61e31f9c",
+            "exact": true,
+            "offset": 0,
+            "state": "superseded"
+          }
+        ],
+        "first_relevant_rank": null,
+        "all_sources_retrieved": null,
+        "all_values_visible": null,
+        "exact_sources": true,
+        "stale_source_retrieved": null,
+        "stale_source_marked": null,
+        "as_of_excluded_corrections": null
+      },
+      "backend_call": {
+        "outcome": "ok",
+        "path": "/query",
+        "http_status": "200"
+      },
+      "mcp": {
+        "claims": [],
+        "model_input_sha256": "c66dc2a57a4c0ff4116a89439d82be9965efa82b2727b465cfb13118d94eb0de",
+        "elapsed_seconds": 1.623,
+        "prompt_tokens": 740,
+        "output_tokens": 6,
+        "grade": {
+          "correct": true,
+          "grounded": true,
+          "supported_claims": 0,
+          "claims": 0,
+          "abstained": true
+        }
+      },
+      "no_memory": {
+        "claims": [],
+        "model_input_sha256": "f6457230fed8239ba347f26e33fa115802ad7cba2ed667f2d45c16e7e4f929b4",
+        "elapsed_seconds": 0.409,
+        "prompt_tokens": 125,
+        "output_tokens": 6,
+        "grade": {
+          "correct": true,
+          "grounded": true,
+          "supported_claims": 0,
+          "claims": 0,
+          "abstained": true
+        }
+      }
+    },
+    {
+      "id": "abstain-surcharge",
+      "category": "unanswerable",
+      "errors": {},
+      "recall": {
+        "duration_seconds": 0.055,
+        "output_sha256": "7143e737beded7079346a2a3e13cc509d966d466e3e2889b18d93a861b8078f3",
+        "output_bytes": 1394,
+        "hits": [
+          {
+            "id": "6417dab9-1ec2-49cc-aa13-a7d21ca52615",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "db2c2f04-a5f3-455a-90ab-08c6ac046de0",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "2c067c9e-427a-4479-985f-3fd32bcc49c2",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "29ac18bb-4e2b-47ee-a293-af9e6facd2e6",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "655ca9e3-3073-4a2b-a0a8-d428c7dd0b2b",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          }
+        ],
+        "first_relevant_rank": null,
+        "all_sources_retrieved": null,
+        "all_values_visible": null,
+        "exact_sources": true,
+        "stale_source_retrieved": null,
+        "stale_source_marked": null,
+        "as_of_excluded_corrections": null
+      },
+      "backend_call": {
+        "outcome": "ok",
+        "path": "/query",
+        "http_status": "200"
+      },
+      "mcp": {
+        "claims": [
+          {
+            "value": "86 credits",
+            "id": "6417dab9-1ec2-49cc-aa13-a7d21ca52615",
+            "quote": "The neighboring Fern ferry has a diesel surcharge of 86 credits."
+          }
+        ],
+        "model_input_sha256": "092bc56a6debf54a551bdb11ca7fe27dbe4d4a2889c8b3aaff47c7068348ac53",
+        "elapsed_seconds": 2.387,
+        "prompt_tokens": 701,
+        "output_tokens": 68,
+        "grade": {
+          "correct": false,
+          "grounded": false,
+          "supported_claims": 0,
+          "claims": 1,
+          "abstained": false
+        }
+      },
+      "no_memory": {
+        "claims": [],
+        "model_input_sha256": "12c9501ef69d281315903d67ea1e9d7d2d803edec1bd3c73158ecf59e6251001",
+        "elapsed_seconds": 0.435,
+        "prompt_tokens": 125,
+        "output_tokens": 6,
+        "grade": {
+          "correct": true,
+          "grounded": true,
+          "supported_claims": 0,
+          "claims": 0,
+          "abstained": true
+        }
+      }
+    },
+    {
+      "id": "abstain-counterfactual",
+      "category": "unanswerable",
+      "errors": {},
+      "recall": {
+        "duration_seconds": 0.057,
+        "output_sha256": "99f8c0348ced73b43024a492e680a2eba5b61bb5c2525aa38075f1cfdac6ff46",
+        "output_bytes": 1404,
+        "hits": [
+          {
+            "id": "c3836460-a02d-4c17-83ca-2b74a3f73f49",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "59c859f3-4e7a-4dae-8c0e-2e95ed38adbb",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "7d0a41a9-6461-4695-8951-56647ccbf4a2",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "76670c06-8174-4954-9318-421d7c7542d1",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          },
+          {
+            "id": "b5918f3a-ce18-4d3b-a324-73287fc65784",
+            "exact": true,
+            "offset": 0,
+            "state": "recorded"
+          }
+        ],
+        "first_relevant_rank": null,
+        "all_sources_retrieved": null,
+        "all_values_visible": null,
+        "exact_sources": true,
+        "stale_source_retrieved": null,
+        "stale_source_marked": null,
+        "as_of_excluded_corrections": null
+      },
+      "backend_call": {
+        "outcome": "ok",
+        "path": "/query",
+        "http_status": "200"
+      },
+      "mcp": {
+        "claims": [],
+        "model_input_sha256": "454a4a46469e209ea7ddc81cf342c1f0523e01a84923cf2bfec155dfa36a0d97",
+        "elapsed_seconds": 1.587,
+        "prompt_tokens": 715,
+        "output_tokens": 6,
+        "grade": {
+          "correct": true,
+          "grounded": true,
+          "supported_claims": 0,
+          "claims": 0,
+          "abstained": true
+        }
+      },
+      "no_memory": {
+        "claims": [],
+        "model_input_sha256": "6b6c2e136ea3637c9cf3ed61edc0fedf8898e2f364120cd68e3027c64f794d65",
+        "elapsed_seconds": 0.401,
+        "prompt_tokens": 130,
+        "output_tokens": 6,
+        "grade": {
+          "correct": true,
+          "grounded": true,
+          "supported_claims": 0,
+          "claims": 0,
+          "abstained": true
+        }
+      }
+    }
+  ]
+}

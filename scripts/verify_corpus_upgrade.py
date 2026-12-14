@@ -1,4 +1,4 @@
-"""Check a 0.2.2 backup, migration to 0.3.0rc2, and rollback with public wheels."""
+"""Check a 0.2.2 backup, migration to a specified candidate wheel, and rollback."""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ import os
 import platform
 import socket
 import subprocess
-import sys
 import tempfile
 import time
 import urllib.error
@@ -19,7 +18,6 @@ from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
-SOURCE = Path(__file__).resolve().parents[1] / "src"
 MODEL = "nomic-embed-text"
 DIGEST = "0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f"
 TAILS = (
@@ -55,12 +53,10 @@ def clean_env(home):
     }
 
 
-def command(python, home, *args, local_source=False):
-    env = clean_env(home)
-    if local_source:
-        env["PYTHONPATH"] = str(SOURCE)
+def command(python, home, *args):
     result = subprocess.run(
-        [python, *args], env=env, cwd=home, text=True, capture_output=True, timeout=100,
+        [python, "-I", *args], env=clean_env(home), cwd=home, text=True,
+        capture_output=True, timeout=100,
     )
     require(result.returncode == 0, result.stderr.strip() or result.stdout.strip())
     return json.loads(result.stdout)
@@ -68,7 +64,7 @@ def command(python, home, *args, local_source=False):
 
 def identity(python, home, version):
     packages = command(
-        python, home, "-I", "-c",
+        python, home, "-c",
         "import fidelis, importlib.metadata as m, json, platform; "
         "print(json.dumps({'python':platform.python_version(), 'module':fidelis.__version__, "
         "**{p:m.version(p) for p in ('fidelis-memory','chromadb','mem0ai','ollama')}}))",
@@ -118,7 +114,7 @@ def server(python, home, store, model_url, version):
                     raise
 
 
-def exercise(root, legacy, candidate, model_url):
+def exercise(root, legacy, candidate, model_url, candidate_version):
     model_url = model_url.rstrip("/")
     url = urlsplit(model_url)
     require(
@@ -131,10 +127,10 @@ def exercise(root, legacy, candidate, model_url):
         any(m["model"] == MODEL + ":latest" and m["digest"] == DIGEST for m in models),
         "The pinned embedding model is missing",
     )
-    versions = [identity(legacy, root, "0.2.2"), identity(candidate, root, "0.3.0rc2")]
+    versions = [identity(legacy, root, "0.2.2"), identity(candidate, root, candidate_version)]
 
     def corpus(*args):
-        return command(sys.executable, root, "-m", "fidelis.cli", "corpus", *args, local_source=True)
+        return command(candidate, root, "-m", "fidelis.cli", "corpus", *args)
 
     def inspect(store):
         return corpus(
@@ -179,7 +175,7 @@ def exercise(root, legacy, candidate, model_url):
         "Expected a partial batch followed by complete historical backfill",
     )
     span_counts = []
-    with server(candidate, root / "candidate", upgraded, model_url, "0.3.0rc2") as call:
+    with server(candidate, root / "candidate", upgraded, model_url, candidate_version) as call:
         for text, tail, record_id in zip(NOTES, TAILS, ids):
             hit = call("query", text=tail, limit=1)["memories"][0]
             require(hit["id"] == record_id and hit["text"] == text, "Wrong upgraded rank-one record")
@@ -199,7 +195,7 @@ def exercise(root, legacy, candidate, model_url):
 
     saved = snapshot(upgraded, "post-upgrade-backup")
     candidate_copy = recover(saved, "candidate-recovery")
-    with server(candidate, root / "recovered", candidate_copy, model_url, "0.3.0rc2") as call:
+    with server(candidate, root / "recovered", candidate_copy, model_url, candidate_version) as call:
         old = call("get", id=ids[0])
         fixed = call("get", id=corrected_id)
         unchanged = call("get", id=ids[1])
@@ -272,13 +268,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--legacy-python", required=True)
     parser.add_argument("--candidate-python", required=True)
+    parser.add_argument("--candidate-version", default="0.3.0")
     parser.add_argument("--ollama-url", required=True)
     parser.add_argument("--scratch", required=True, type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="fidelis-upgrade-", dir=args.scratch.resolve()) as root:
         report = exercise(
             Path(root), Path(args.legacy_python).absolute(), Path(args.candidate_python).absolute(),
-            args.ollama_url,
+            args.ollama_url, args.candidate_version,
         )
     print(json.dumps(report, indent=2))
 
