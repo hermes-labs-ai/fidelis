@@ -55,8 +55,16 @@ checkpoint write, rerun the same command to resume from the last complete
 entry.
 
 The runner checks local model digests around reader and judge completions,
-Fidelis writes and queries, and dense baseline embedding requests. The summary
-keeps error rows in the QA denominator and withholds paired inference if an
+Fidelis writes and queries, and dense baseline embedding requests. The dense
+baseline sends embeddings with truncation disabled. A context-length rejection
+first splits the request batch to isolate the oversized text. It then embeds
+successive subdivisions and takes a character-weighted mean before normalizing
+the original chunk's vector. Ranking and evidence retain the original chunk and
+its source. A different provider error remains an error for that question. A
+change to this embedding policy needs a fresh manifest and measurement ledger.
+[Ollama embedding API](https://docs.ollama.com/api/embed)
+
+The summary keeps error rows in the QA denominator and withholds paired inference if an
 arm in the comparison family had errors. Fidelis writes that remain queued
 count as infrastructure errors.
 It also reports source-aware retrieval, abstention and timings. The published corpus includes
