@@ -1,0 +1,75 @@
+name: Fidelis native Windows feasibility
+
+on:
+  push:
+    branches: [codex/fidelis-windows-fit-fixture-1214]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  feasibility:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: "3.12.13"
+
+      - name: Fetch the independently verified wheel from the Ubuntu job
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $work = Join-Path $env:RUNNER_TEMP "fidelis-windows"
+          New-Item -ItemType Directory -Path $work, receipts | Out-Null
+          gh run download 49371885378 --repo hermes-labs-ai/fidelis --name fidelis-ubuntu-firstuse --dir $work
+          $source = (Get-Content (Join-Path $work "product-source.txt")).Trim()
+          if ($source -cne "804b2a833097eda7adef06a8c3c9925ee820a34f") { throw "Unexpected wheel source" }
+          $wheel = Join-Path $work "fidelis_memory-0.3.0rc2-py3-none-any.whl"
+          $digest = (Get-FileHash -Algorithm SHA256 $wheel).Hash.ToLowerInvariant()
+          if ($digest -cne "753b2f2d8e4a09ec966db0c351b2e762f35c891ebb5abed462456967b41cf5d8") {
+            throw "Unexpected wheel SHA-256"
+          }
+          "$digest  fidelis_memory-0.3.0rc2-py3-none-any.whl" | Set-Content receipts/SHA256SUMS.wheel
+          $source | Set-Content receipts/product-source.txt
+
+      - name: Install in a clean Windows x64 environment
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $work = Join-Path $env:RUNNER_TEMP "fidelis-windows"
+          python -m venv (Join-Path $work "runtime")
+          $python = Join-Path $work "runtime/Scripts/python.exe"
+          $wheel = Join-Path $work "fidelis_memory-0.3.0rc2-py3-none-any.whl"
+          & $python -m pip install $wheel chromadb==1.5.9 mem0ai==2.2.1 ollama==0.6.5
+          & $python -m pip check
+          & $python -m pip list --format=json | Set-Content receipts/dependencies.json
+
+      - name: Run the native constraints probe
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $work = Join-Path $env:RUNNER_TEMP "fidelis-windows"
+          $python = Join-Path $work "runtime/Scripts/python.exe"
+          $probe = ".github/fixtures/verify_windows_feasibility.py"
+          $proofHash = (Get-FileHash -Algorithm SHA256 $probe).Hash.ToLowerInvariant()
+          "$proofHash  $probe" | Set-Content receipts/SHA256SUMS.probe
+          & $python $probe $work | Set-Content receipts/windows.json
+          $record = Get-Content -Raw receipts/windows.json | ConvertFrom-Json
+          if ($record.schema -cne "fidelis-windows-native-feasibility-v1") { throw "Invalid proof schema" }
+          Get-Content -Raw receipts/windows.json
+
+      - name: Retain the synthetic receipt
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: fidelis-windows-native-feasibility
+          path: receipts/
+          retention-days: 14
