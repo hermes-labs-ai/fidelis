@@ -19,6 +19,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fidelis import write_gate
+from fidelis.embedding_windows import WindowVector
+from fidelis.passage_index import ExistingRecords, RecordIDConflict, passage_index, same_record_payload
 from fidelis.relation_envelope import (
     ingestion_payload,
     relation_envelopes_enabled,
@@ -318,27 +320,8 @@ def dead_count() -> int:
 
 
 def _embed_bounded(embedding_model, text: str, **kwargs):
-    """Embed text, shrinking the input on failure so an oversized memory is never lost.
-
-    nomic-embed-text returns HTTP 500 past its ~2048-token context, and token density
-    varies (dense markdown/structured text hits the cap at far fewer chars than prose),
-    so a fixed char bound is unreliable — try the full text, then progressively shorter
-    prefixes. The full text is still stored verbatim in the payload; only the vector (a
-    retrieval key) is computed from the prefix. This closes the embed-layer twin of the
-    noop:0b silent-loss bug: large verbatim writes used to 500 on embed and queue forever
-    (the 7-15KB [voice:user] dumps that filled ~/.cogito/queue and the dead-letter dir).
-    """
-    candidates = [text]
-    for limit in (6000, 4000, 2000, 1000, 400):
-        if len(text) > limit:
-            candidates.append(text[:limit])
-    last_exc: Exception | None = None
-    for candidate in candidates:
-        try:
-            return embedding_model.embed(candidate, **kwargs)
-        except Exception as e:  # noqa: retry with a shorter prefix; re-raised below if every size fails
-            last_exc = e
-    raise last_exc  # type: ignore[misc]  # all sizes failed → genuine dependency outage, let safe_add queue it
+    """Use the configured embedder's complete representation or propagate failure."""
+    return embedding_model.embed(text, **kwargs)
 
 
 def _usable_extracted_memories(result) -> list[str]:
@@ -384,7 +367,7 @@ def safe_add(
     )
     if rejected is not None:
         return rejected
-    if kind == "store":
+    if kind == "store" and not (relation_enabled and record_id):
         duplicate_of = _find_duplicate(memory, user_id, temporal_fields, metadata)
         if duplicate_of is not None:
             return {"status": "duplicate", "id": duplicate_of, "extracted": []}
@@ -404,12 +387,18 @@ def safe_add(
                 # Exact legacy payload when the feature is disabled.
                 payload = {"data": text, "user_id": user_id}
             payload.update(temporal_fields)
-            memory.vector_store.insert(
+            inserted = memory.vector_store.insert(
                 vectors=[vector],
                 payloads=[payload],
                 ids=[mid],
             )
             result = {"status": "stored", "id": mid, "extracted": [text]}
+            if isinstance(vector, WindowVector) and passage_index(memory) is not None:
+                result["embedding_coverage"] = "verified_at_write"
+            if isinstance(inserted, ExistingRecords):
+                prior = inserted.payloads[mid]
+                temporal_fields = {key: prior[key] for key in temporal_fields if key in prior}
+                result.update(status="duplicate", extracted=[])
             if temporal_fields:
                 result["recorded_at"] = temporal_fields["recorded_at"]
                 # Echo exactly what was recorded, normalised, so a caller can
@@ -444,9 +433,13 @@ def safe_add(
             )
             result = {"status": "stored", "id": mid, "extracted": [text],
                       "degraded": "verbatim-fallback-empty-extraction"}
+            if isinstance(vector, WindowVector) and passage_index(memory) is not None:
+                result["embedding_coverage"] = "verified_at_write"
             _index_write(mid, temporal_fields, result)
             return result
         return {"status": "stored", "extracted": extracted}
+    except RecordIDConflict:
+        raise
     except Exception as e:
         # Temporal declarations must survive the queue even when relation
         # envelopes are off, or a replayed write would lose its validity window.
@@ -565,7 +558,7 @@ def replay_queue(memory, user_id: str) -> dict:
             attempts = int(rec.get("attempts", 0)) + 1
             rec["attempts"] = attempts
             rec["last_error"] = f"{type(e).__name__}: {e}"
-            if attempts >= MAX_ATTEMPTS:
+            if attempts >= MAX_ATTEMPTS or isinstance(e, RecordIDConflict):
                 _ensure_dead()
                 _atomic_write_json(ddir / qfile.name, rec)
                 try:
@@ -643,11 +636,17 @@ def _replay_verbatim(memory, rec: dict) -> None:
     temporal_fields = _replay_temporal_fields(rec, mid)
     payload.update(temporal_fields)
     try:
-        memory.vector_store.insert(
+        inserted = memory.vector_store.insert(
             vectors=[vector],
             payloads=[payload],
             ids=[mid],
         )
+        if isinstance(inserted, ExistingRecords):
+            # A verified replay may have found the canonical write already
+            # committed. Its recorded time takes precedence over the queue.
+            stored = inserted.payloads[mid]
+            if stored.get("recorded_at"):
+                temporal_fields = {key: stored[key] for key in temporal_fields if key in stored}
         _index_write(mid, temporal_fields)
     except Exception as e:
         # chromadb raises on duplicate ids — that's a successful prior insert.
@@ -667,11 +666,8 @@ def _replay_verbatim(memory, rec: dict) -> None:
                     record_id=mid,
                     metadata=rec.get("metadata"),
                 )
-                if (
-                    existing_payload.get("data") != expected_payload["data"]
-                    or existing_payload.get("relation_envelope_v1_json")
-                    != expected_payload["relation_envelope_v1_json"]
-                ):
+                expected_payload.update(temporal_fields)
+                if not same_record_payload(existing_payload, expected_payload):
                     raise RuntimeError(
                         "duplicate relation record id has different raw evidence"
                     ) from e

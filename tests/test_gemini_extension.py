@@ -53,14 +53,13 @@ def test_manifest_launches_the_registry_published_package():
     assert entry["command"] == package["runtimeHint"] == "uvx"
     assert "trust" not in entry  # unsupported inside extensions
 
-    runtime = package["runtimeArguments"][0]
+    assert package["identifier"] == "fidelis-memory"
+    assert "runtimeArguments" not in package
     package_args = [argument["value"] for argument in package["packageArguments"]]
-    expected = [
-        runtime["name"],
-        runtime["value"],
-        *package_args,
+    assert package_args == ["mcp", "serve"]
+    assert entry["args"] == [
+        "--from", f"fidelis-memory=={package['version']}", "fidelis", *package_args,
     ]
-    assert entry["args"] == expected
     # No `${extensionPath}` reference: nothing in the repository is executed,
     # so a gallery install needs only `uv` on PATH.
     assert not any("${extensionPath}" in arg for arg in entry["args"])

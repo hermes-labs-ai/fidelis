@@ -2,8 +2,36 @@
 
 ## [Unreleased]
 
+## 0.3.0rc2
+
+- Preview seed chunk counts offline with `--dry-run`, even with a curator configured.
+- Report queued and duplicate seed writes separately. Coordinate local seed
+  checkpoints by destination. Review [legacy imports](docs/releases/0.3.0rc2.md#upgrade-and-rollback)
+  before resending notes.
+- Publish previews only to PyPI and keep stable MCP Registry launches on 0.2.1.
+
+- Reject invalid MCP recall and recent result limits before reading any
+  records. The error reports the supported range for each tool.
+- Embed long records in bounded windows so dense recall can match text
+  throughout a record. Direct queries return the original record and can
+  identify the matching passage.
+- Report matched passages and bounded retrieval coverage through hybrid
+  recall, orientation, structured inquiry, and MCP recall.
+- Add offline, resumable embedding backfill and verify historical scope
+  separately from query coverage. Each local store directory supports one
+  writable Fidelis server at a time.
+- Bound decomposed and optional reranking work while retaining admitted
+  candidates and reporting partial coverage when a bound is reached.
 - Bind both host ports to loopback in the Docker Compose stack and pin the
   Python and Ollama images to multi-platform registry digests.
+- Show the model download, login service and persistent storage paths before
+  the stable quickstart, alongside the saved browser exercise.
+
+- Run the repository diff check on Python 3.10 when uv installs Hermes Gate
+  under a path containing spaces.
+
+- Add `fidelis-memory` as a second name for the `fidelis` command. Both
+  launchers accept `mcp serve` and expose the same six preview tools.
 - Verify the exact Git tag in the package build and reuse its immutable
   commit when preparing the MCP Registry publication.
 
