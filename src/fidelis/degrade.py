@@ -25,16 +25,13 @@ from fidelis.relation_envelope import (
     ingestion_payload,
     relation_envelopes_enabled,
 )
-from fidelis.temporal import build_temporal_fields
+from fidelis.temporal import DECLARATION_FIELDS, build_temporal_fields
 from fidelis.temporal_index import TemporalIndex, open_index
 
 MAX_ATTEMPTS = 5
 
 TEMPORAL_ENV = "COGITO_TEMPORAL_V1"
 _FALSE = {"0", "false", "no", "off"}
-# Caller-declared temporal keys, carried in the same ``metadata`` mapping the
-# relation envelope uses. See docs/TIME-AWARE-SPEC.md.
-_TEMPORAL_DECLARED_KEYS = ("event_at", "valid_from", "valid_to", "supersedes", "source")
 # Declaring any of these gives a re-assertion new temporal meaning, so it is a
 # new record rather than a duplicate of identical text.
 _DEDUP_EXEMPT_KEYS = ("event_at", "valid_from", "valid_to", "supersedes")
@@ -80,7 +77,7 @@ def _declared_temporal(metadata: Mapping[str, object] | None) -> dict[str, objec
         return {}
     declared = {
         key: metadata[key]
-        for key in _TEMPORAL_DECLARED_KEYS
+        for key in DECLARATION_FIELDS
         if metadata.get(key) is not None
     }
     # ``source`` is also a relation-envelope provenance field and may be a
@@ -160,12 +157,15 @@ def _pre_write(
             {"status": "rejected", "reason": decision.reason, "detail": decision.detail},
             {}, None, [],
         )
+    declared = _declared_temporal(metadata)
     if not temporal_enabled():
+        if declared:
+            raise ValueError(f"Temporal declarations require {TEMPORAL_ENV}=1 on the server")
         return None, {}, None, []
     fields = build_temporal_fields(
         text,
         now=datetime.now(timezone.utc),
-        declared=_declared_temporal(metadata),
+        declared=declared,
         record_id=record_id,
     )
     pending_check: list[str] | None = None
@@ -403,7 +403,7 @@ def safe_add(
                 result["recorded_at"] = temporal_fields["recorded_at"]
                 # Echo exactly what was recorded, normalised, so a caller can
                 # confirm without a recall (docs/TIME-AWARE-SPEC.md, F1b).
-                for key in ("valid_from", "valid_to", "event_at"):
+                for key in ("valid_from", "valid_to", "event_at", "source"):
                     if key in temporal_fields:
                         result[key] = temporal_fields[key]
                 if "supersedes_json" in temporal_fields:
@@ -480,6 +480,7 @@ def replay_queue(memory, user_id: str) -> dict:
     replayed_verbatim = 0
     failed = 0
     dead_lettered = 0
+    deferred_temporal = 0
     ddir = _dead_dir()
     for qfile in sorted(qdir.glob("*.json")):
         if not qfile.is_file():
@@ -489,6 +490,9 @@ def replay_queue(memory, user_id: str) -> dict:
         except Exception:  # noqa: silent — corrupted queue file moved to dead-letter for inspection
             _move_to_dead(qfile)
             dead_lettered += 1
+            continue
+        if not temporal_enabled() and _declared_temporal(rec.get("metadata")):
+            deferred_temporal += 1
             continue
         # Writes queued before the gate existed (or by another client) are
         # gated here. A rejected record is dead-lettered for inspection, never
@@ -576,6 +580,7 @@ def replay_queue(memory, user_id: str) -> dict:
         "failed": failed,
         "dead_lettered": dead_lettered,
         "remaining": remaining,
+        **({"deferred_temporal": deferred_temporal} if deferred_temporal else {}),
     }
 
 

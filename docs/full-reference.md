@@ -97,8 +97,12 @@ Example correction through HTTP:
 ```
 
 The `supersedes` target must exist in the configured namespace. HTTP clients
-should check both status codes and response bodies. Memory operations can return
-503 when the backing store cannot load; health/discovery remain available.
+should check both status codes and response bodies. A stored write echoes
+the accepted validity dates, supersession links, and source. With
+`COGITO_TEMPORAL_V1=0`, the server rejects new temporal declarations and
+keeps queued temporal writes pending until temporal writes are enabled.
+Memory operations can return 503 when the backing store cannot load.
+Health and discovery remain available.
 
 ## Read-only CLI browsing
 
@@ -275,7 +279,11 @@ Exactly six tools are exposed: `fidelis_recall`, `fidelis_store`,
   excerpt with its character offset and record ID where available. A clipped
   record without a matched span is labeled as a record prefix. Use
   `fidelis_get` with the ID for the full verbatim record.
-- Store accepts `text` and optional temporal/source metadata.
+- Store accepts `text` and optional temporal/source metadata. Use a
+  time-aware server for temporal writes. The MCP bridge checks support
+  before sending a declaration and confirms returned fields before
+  reporting it as stored. Use `fidelis_health` to verify the connected
+  service and check `FIDELIS_PORT` if temporal tools are unavailable.
 - Correct takes the old `id` and replacement `text`. Already-superseded IDs are
   refused unless the caller explicitly chooses `force:true`.
 - Get takes `id` and returns the full record plus correction links.

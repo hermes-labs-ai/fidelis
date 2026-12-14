@@ -83,6 +83,7 @@ from fidelis.degrade import (
     reconcile_temporal_index,
     replay_queue,
     safe_add,
+    temporal_enabled,
     temporal_index,
 )
 from fidelis.embedding_windows import configure_ollama_embeddings
@@ -130,12 +131,11 @@ from fidelis.supersession import (
     mark_ephemera,
     mark_superseded,
 )
-from fidelis.temporal import format_instant, visible_as_of
+from fidelis.temporal import DECLARATION_FIELDS, format_instant, visible_as_of
 from fidelis.temporal_recall import carry_payload, overfetch, parse_as_of, temporal_view
 
 logger = logging.getLogger("cogito.server")
 
-_TEMPORAL_STORE_KEYS = ("event_at", "valid_from", "valid_to", "supersedes", "source")
 
 
 def _hit_id(hit) -> dict:
@@ -202,6 +202,7 @@ def _runtime_capabilities(readiness: str) -> dict:
         },
         "readiness": readiness,
         "features": {
+            "temporal_writes": _feature_state(temporal_enabled),
             "bounded_inquiry": {
                 "valid": True,
                 "enabled": True,
@@ -240,6 +241,8 @@ def _validate_store_transport(data: dict, text: str) -> str | None:
         or not all(ch.isalnum() or ch in "_.:-" for ch in record_id)
     ):
         return "invalid stable id"
+    if data.get("source") is not None and not isinstance(data["source"], str):
+        return "source must be a string"
     metadata = data.get("metadata")
     if metadata is None:
         return None
@@ -1583,7 +1586,7 @@ def make_handler(memory: object, cfg: dict) -> type:
                     # Temporal declarations are top-level request fields and
                     # are honored whether or not relation envelopes are on.
                     temporal_declared = {
-                        key: data[key] for key in _TEMPORAL_STORE_KEYS
+                        key: data[key] for key in DECLARATION_FIELDS
                         if data.get(key) is not None
                     }
                     declared_metadata.update(temporal_declared)
