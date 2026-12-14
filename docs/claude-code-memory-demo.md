@@ -1,5 +1,9 @@
 # Claude Code Session Memory — Demo
 
+> Historical demo for the earlier Cogito service. For the current Fidelis
+> package and supported Claude Code registration, use the
+> [Fidelis setup](../README.md#install-fidelis) and [MCP instructions](../README.md#connect-an-agent).
+
 cogito-ergo v0.3.0 can ingest your Claude Code sessions and query them at 93%+ accuracy
 using the same turn-pair chunking pipeline as the LongMemEval benchmark.
 
