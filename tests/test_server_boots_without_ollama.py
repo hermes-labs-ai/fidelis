@@ -34,6 +34,26 @@ import pytest
 from fidelis.store_lease import StoreBusyError, store_lease
 
 SRC = str(Path(__file__).resolve().parents[1] / "src")
+# Cold interpreter startup can exceed ten seconds on hosted macOS runners.
+# Warm liveness probes and teardown keep their separate, shorter deadlines.
+_COLD_START_SECONDS = 60.0
+
+
+def _lease_env(tmp_path: Path, label: str) -> dict[str, str]:
+    home = tmp_path / f"{label}-home"
+    home.mkdir()
+    return {
+        "HOME": str(home),
+        "PATH": os.defpath,
+        "PYTHONPATH": SRC,
+        "FIDELIS_QUEUE_DIR": str(tmp_path / f"{label}-queue"),
+        "MEM0_DIR": str(home / "mem0"),
+        "MEM0_TELEMETRY": "False",
+        "ANONYMIZED_TELEMETRY": "False",
+        "POSTHOG_DISABLED": "1",
+        "CHROMA_TELEMETRY_DISABLED": "True",
+        "FIDELIS_RETRIEVAL_TELEMETRY": "0",
+    }
 
 
 def _free_port() -> int:
@@ -45,9 +65,9 @@ def _free_port() -> int:
 
 
 def _wait_health(port: int, timeout_s: float = 10.0):
-    deadline = time.time() + timeout_s
+    deadline = time.monotonic() + timeout_s
     last_exc = None
-    while time.time() < deadline:
+    while time.monotonic() < deadline:
         try:
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2) as r:
                 return r.status, r.read()
@@ -79,7 +99,7 @@ def test_server_health_ok_without_ollama(tmp_path: Path):
         env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )
     try:
-        status, body = _wait_health(port, timeout_s=60.0)
+        status, body = _wait_health(port, timeout_s=_COLD_START_SECONDS)
         assert status == 200
         import json
         payload = json.loads(body)
@@ -121,7 +141,7 @@ def test_server_post_endpoint_returns_503_without_ollama(tmp_path: Path):
         env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )
     try:
-        _wait_health(port, timeout_s=60.0)
+        _wait_health(port, timeout_s=_COLD_START_SECONDS)
 
         import json
         data = json.dumps({"text": "some query text"}).encode()
@@ -183,17 +203,16 @@ def test_one_writable_server_per_resolved_store(tmp_path):
             "ollama_url": "http://127.0.0.1:1",
         }))
         command = [sys.executable, "-B", "-m", "fidelis.server", "--config", str(config)]
-        env = {"PYTHONPATH": SRC, "FIDELIS_QUEUE_DIR": str(tmp_path / f"{label}-queue")}
-        return command, env
+        return command, _lease_env(tmp_path, label)
 
     first_port = _free_port()
     first = runtime("primary", store, first_port)
     with _server_process(*first) as running:
-        assert _wait_health(first_port, timeout_s=10)[0] == 200
+        assert _wait_health(first_port, timeout_s=_COLD_START_SECONDS)[0] == 200
         blocked_port = _free_port()
         duplicate = runtime("duplicate", alias, blocked_port)
         rejected = subprocess.run(
-            duplicate[0], env=duplicate[1], capture_output=True, text=True, timeout=10,
+            duplicate[0], env=duplicate[1], capture_output=True, text=True, timeout=_COLD_START_SECONDS,
         )
         assert rejected.returncode == 1
         assert f"Fidelis store is in use: {store.resolve()}" in rejected.stderr
@@ -203,7 +222,7 @@ def test_one_writable_server_per_resolved_store(tmp_path):
         # A distinct server can bind the same port that the contender
         # attempted. Additional clients still reach the first server.
         with _server_process(*runtime("sibling", sibling_dir, blocked_port)):
-            assert _wait_health(blocked_port, timeout_s=10)[0] == 200
+            assert _wait_health(blocked_port, timeout_s=_COLD_START_SECONDS)[0] == 200
             assert _wait_health(first_port, timeout_s=10)[0] == 200
 
         running.terminate()
@@ -212,7 +231,7 @@ def test_one_writable_server_per_resolved_store(tmp_path):
         assert "Stopped cleanly" in output
 
     with _server_process(*runtime("replacement", alias, first_port)) as replacement:
-        assert _wait_health(first_port, timeout_s=10)[0] == 200
+        assert _wait_health(first_port, timeout_s=_COLD_START_SECONDS)[0] == 200
         replacement.kill()
         replacement.wait(timeout=5)
     with store_lease(store, exclusive=True):
@@ -261,14 +280,11 @@ server.main()
 Path(os.environ["FIDELIS_TEST_TEARDOWN_MARKER"]).touch()
 sys.stdin.read(1)
 """
-    env = {
-        "PYTHONPATH": SRC,
-        "FIDELIS_QUEUE_DIR": str(tmp_path / "queue"),
-        "FIDELIS_TEST_TEARDOWN_MARKER": str(marker),
-    }
+    env = _lease_env(tmp_path, "teardown")
+    env["FIDELIS_TEST_TEARDOWN_MARKER"] = str(marker)
     command = [sys.executable, "-B", "-c", script, "--config", str(config)]
     with _server_process(command, env) as proc:
-        assert _wait_health(port, timeout_s=10)[0] == 200
+        assert _wait_health(port, timeout_s=_COLD_START_SECONDS)[0] == 200
         request = urllib.request.Request(
             f"http://127.0.0.1:{port}/query", data=b'{"text":"probe"}', method="POST",
         )
