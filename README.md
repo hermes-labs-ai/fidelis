@@ -44,8 +44,8 @@ The demo starts a temporary loopback service and writes one synthetic note.
 It checks the returned record ID and exact recalled text, prints the note,
 then stops the service and removes the temporary store.
 
-Use `fidelis doctor` to check a persistent installation. It reports the
-selected service port, package compatibility, and embedding model availability.
+For a service installed from this checkout, `fidelis doctor` reports the
+selected port, package compatibility, and embedding model availability.
 Use `fidelis doctor --config PATH` when your server starts from a custom
 configuration. The demo accepts `--ollama-url` for a custom loopback endpoint.
 
