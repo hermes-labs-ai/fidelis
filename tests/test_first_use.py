@@ -156,9 +156,10 @@ def test_doctor_distinguishes_wrong_port_and_unmatched_version(monkeypatch):
     with pytest.raises(diagnostics.SetupError, match="integer"):
         diagnostics._check_server("http://127.0.0.1:27002/not-a-port", 27001)
 
-    monkeypatch.setattr(diagnostics, "local_json", lambda _: {"status": "running"})
-    with pytest.raises(diagnostics.SetupError, match="does not expose Fidelis health"):
-        diagnostics._check_server("http://127.0.0.1:27002", 27001)
+    for health in ({"status": "running"}, {"version": "1.0", "status": {"db": "ok"}, "count": 0}):
+        monkeypatch.setattr(diagnostics, "local_json", lambda _, health=health: health)
+        with pytest.raises(diagnostics.SetupError, match="does not expose Fidelis health"):
+            diagnostics._check_server("http://127.0.0.1:27002", 27001)
 
     monkeypatch.setattr(diagnostics, "local_json", lambda _: {
         "version": "different", "status": "ok", "count": 0,

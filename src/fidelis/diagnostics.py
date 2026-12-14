@@ -170,7 +170,7 @@ def _check_server(base_url: str, config_port: int) -> str:
             "Set FIDELIS_PORT to the Fidelis service's port."
         ) from None
     version, status, count = health.get("version"), health.get("status"), health.get("count")
-    if not isinstance(version, str) or status not in {"ok", "degraded"} or type(count) is not int:
+    if not isinstance(version, str) or status not in ("ok", "degraded") or type(count) is not int:
         raise SetupError(f"Port {port} does not expose Fidelis health. Check FIDELIS_PORT.")
     if version != __version__:
         raise SetupError(
