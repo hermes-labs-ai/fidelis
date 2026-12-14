@@ -57,7 +57,7 @@ After fetching the public [implementation tip](https://github.com/hermes-labs-ai
 ```sh
 measured=$(python3 -I -S -B bench/embedding_window/followup/reconstruct.py /path/to/fidelis-checkout /path/to/scratch)
 expected=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["source_manifest_sha256"])' bench/embedding_window/followup/receipt.json)
-bench/embedding_window/followup/run.sh /path/to/scratch "$measured" "$expected"
+PYTHON=/path/to/venv/bin/python bench/embedding_window/followup/run.sh /path/to/scratch "$measured" "$expected"
 ```
 
 Use that reconstructed tree for measurement replay only. The reverse patch uses zero context because both complete source manifests are verified. It touches the two bounded reranking modules and the server startup guard. The implementation tip preserves admission slots in partial reranking and guards the startup import when memory has no vector store. The measured direct search uses the same `/query` and native Chroma initialization paths. The original receipt retains its exact source manifest, dependency versions and timing.

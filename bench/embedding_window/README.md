@@ -23,7 +23,7 @@ Use a checkout with the passage indexing runtime. The runner snapshots its curre
 PYTHON=/path/to/venv/bin/python bench/embedding_window/run.sh candidate /path/to/scratch
 ```
 
-The candidate probe checks verbatim storage, reciprocal suffix retrieval, source span offsets, long query handling, and an as-of query with more recent distractors. It records measured embedding inputs and reported prompt tokens for the configured local client. The probe excludes the asynchronous health canary from those counts. It emits JSON and exits with a failing status if a required candidate check fails. The one-word crowd result is diagnostic because all 24 distractors contain the same query word. The distinctive full query uses top-one acceptance when one record contains the fact and top-two acceptance when a short record repeats it.
+The candidate probe checks verbatim storage, reciprocal suffix retrieval, source span offsets, long query handling, and an as-of query with more recent distractors. It records measured embedding inputs and reported prompt tokens for the configured local client. The probe excludes the asynchronous health canary from those counts. It emits JSON and exits with a failing status if a required candidate check fails. The one-word crowd result is diagnostic because all 24 distractors contain the same query word. The full factual query adds a candidate control. It requires the long record first when it alone contains the fact and in the first two when a short record repeats it. Compare the baseline and candidate on the shared one-word query.
 
 ## Examining the vector and admission mechanisms
 
@@ -35,10 +35,12 @@ The window diagnostic submits 55 distinct synthetic text inputs with Ollama trun
 
 | Window policy | Windows for record A | Smallest correct-record cosine margin |
 | --- | ---: | ---: |
-| Current 4,000-character windows | 39 | 0.020 |
+| Initial 4,000-character windows | 39 | 0.020 |
 | 2,000-character sentence-aware windows | 83 | 0.069 |
 | 1,024-character sentence-aware windows | 172 | 0.081 |
-| Current windows plus two short, isolated-line spans | 41 | 0.152 |
+| Initial windows plus two short, isolated-line spans | 41 | 0.152 |
+
+The 2,000-character diagnostic is closest in size to the 0.3.0rc2 runtime. The runtime starts with 2,048-character windows, 128 characters of overlap and paragraph, line or word boundaries. The table compares diagnostic window policies.
 
 The 512- and 384-character policies sometimes selected a span that included only part of the middle fact. Exact query terms distinguished the fixture records. The three paraphrases had no matching lexical terms under the diagnostic tokenizer.
 
