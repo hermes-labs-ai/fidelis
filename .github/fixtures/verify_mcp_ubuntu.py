@@ -126,6 +126,13 @@ def bridge_check(python, home, model_url, version):
             original_id = record_id[0]
             hit = call("fidelis_recall", query=ORIGINAL, limit=1)
             assert ORIGINAL in hit and original_id in hit, hit
+            repeated = call("fidelis_store", text=ORIGINAL, source="synthetic:ubuntu")
+            assert repeated.startswith("already stored") and original_id in repeated, repeated
+            independent = call("fidelis_store", text=ORIGINAL, source="synthetic:independent")
+            source_id = re.search(r"[0-9a-f-]{36}", independent)
+            assert source_id and source_id[0] != original_id and independent.startswith("stored"), independent
+            source_record = request(port, "get", id=source_id[0])
+            assert source_record["text"] == ORIGINAL and source_record["source"] == "synthetic:independent"
             corrected = call("fidelis_correct", id=original_id, text=CORRECTION)
             new_id = re.search(r"[0-9a-f-]{36}", corrected)
             assert new_id and new_id[0] != original_id and corrected.startswith("corrected"), corrected
@@ -134,6 +141,7 @@ def bridge_check(python, home, model_url, version):
             return {
                 "version": version, "tools": sorted(tools), "verified_id": original_id,
                 "correction_id": new_id[0], "exact_text_and_chain": True,
+                "separate_source_id": source_id[0], "same_source_retry_verified": True,
             }
         finally:
             bridge.stdin.close()
