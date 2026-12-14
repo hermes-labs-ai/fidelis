@@ -71,9 +71,10 @@ strict overflow handling, and measured end-to-end benefit.
 
 The provider-switch probe compared vectors with the same 768 dimensions.
 Reading the old store under the new runtime changed the top-five order on
-eight questions. The stopped-store backfill restored fresh-index ordering
-on all eight and preserved all ten IDs, texts, and sources. Keep that
-transition repeatable when qualifying another provider.
+four of eight questions in the first run and eight of eight in the second.
+The stopped-store backfill restored fresh-index ordering on all eight and
+preserved all ten IDs, texts, and sources. Keep that transition repeatable
+when qualifying another provider.
 [Transition verification](https://github.com/hermes-labs-ai/fidelis/actions/runs/49374528528)
 
 ## Keep consumers on the same evidence contract
@@ -89,3 +90,17 @@ Verify client interoperability by starting the published package, reaching
 the actual service, writing a record, reading its ID, and checking correction
 and recall behavior. Include the package version, client protocol, provider
 identity, and the method used to isolate the store in the receipt.
+
+## Qualify each operating system through its native lifecycle
+
+The Windows Server 2025 probe installed the same wheel as Ubuntu under Python
+3.13.14. A foreground server with a deterministic embedding stub stored and
+returned the exact Unicode and CRLF text under the same ID. Two processes
+opened the same store, the demo failed to start its child, and offline
+embedding backfill failed to load the Unix lock. Sparse retrieval did not
+run in the probe. [Windows runtime run](https://github.com/hermes-labs-ai/fidelis/actions/runs/49375693525)
+
+Stable qualification covers macOS and Ubuntu. A Windows foreground workflow
+requires cross-process writer exclusion, crash recovery, orderly shutdown of
+an isolated child process, and real Ollama and MCP interoperability. Qualify
+the native service installer after the foreground workflow demonstrates use.

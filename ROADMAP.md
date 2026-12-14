@@ -38,12 +38,14 @@ time-aware records and complete-text passage retrieval.
   Use diagnostics to identify an unavailable service, model, port, data
   location, or MCP registration. Test the supported fixes through the same
   client entry points.
-- Qualify a Windows workflow if there is a reproducible installation and
-  service path, with store locking and offline recovery tests. Measure the
-  implementation and ongoing support cost against observed adoption needs.
-- Evaluate an alternative embedding provider on the same records, queries,
-  and resource budgets. Qualify a provider change only after exact evidence
-  survives the index transition and recall meets the frozen regression checks.
+- Stage Windows foreground support when a reproduced Windows-only workflow
+  warrants it. Require writer exclusion, crash recovery, clean shutdown, and
+  live Ollama and MCP before qualifying a native installer.
+  [Windows feasibility run](https://github.com/hermes-labs-ai/fidelis/actions/runs/49375693525)
+- Keep the measured Ollama runtime for stable. Qualify any alternate provider
+  on immutable model identity, strict overflow handling, and exact evidence
+  after index transition. Repeat the frozen retrieval and resource comparisons.
+  [Provider comparison](https://github.com/hermes-labs-ai/fidelis/actions/runs/49374528528)
 
 ## Measure retrieval and grounded answer quality
 
