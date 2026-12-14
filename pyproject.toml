@@ -34,6 +34,7 @@ classifiers = [
 dependencies = [
   "mem0ai>=2.0.0,<3.0",
   "chromadb>=0.5.0",
+  "filelock>=3.13",
   # mem0's ollama embedder lazy-imports `ollama`. Without it on PYTHONPATH,
   # mem0 hits an interactive input() prompt at boot, which crashes a
   # non-tty server context (launchd / systemd / MCP) with EOFError. Bundling

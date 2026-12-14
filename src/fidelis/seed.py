@@ -20,7 +20,7 @@ Usage:
     cogito seed ~/memory/ --add                    # use /add (mem0 extraction) instead
 
 State is tracked in ~/.cogito/seeded.json (file path → mtime hash).
-Re-run at any time — only changed or new files are seeded.
+Checkpoints are scoped to the server URL. Review legacy notes before using --force.
 """
 
 from __future__ import annotations
@@ -30,7 +30,11 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from contextlib import nullcontext
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+from filelock import FileLock
 
 
 # ── chunking ───────────────────────────────────────────────────────────────
@@ -177,8 +181,16 @@ def _load_state() -> dict[str, str]:
     return {}
 
 
-def _save_state(state: dict[str, str]) -> None:
-    _state_path().write_text(json.dumps(state, indent=2))
+def _write_checkpoint(path: Path, records: dict[str, str] | list[str]) -> None:
+    temporary = None
+    try:
+        with NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as handle:
+            temporary = Path(handle.name)
+            json.dump(records, handle, indent=2)
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def _file_hash(path: Path) -> str:
@@ -200,10 +212,6 @@ def _load_chunk_state() -> set[str]:
         except Exception:  # noqa: silent — corrupted state file → start fresh
             return set()
     return set()
-
-
-def _save_chunk_state(hashes: set[str]) -> None:
-    _chunk_state_path().write_text(json.dumps(sorted(hashes), indent=2))
 
 
 def _hash_text(text: str) -> str:
@@ -262,8 +270,6 @@ def seed(
     With use_add=True: raw chunks → POST /add (mem0 extraction, legacy path).
     """
     cfg = cfg or {}
-    state = _load_state()
-    chunk_state = _load_chunk_state()
     stats = {
         "files_processed": 0,
         "files_skipped": 0,
@@ -297,7 +303,8 @@ def seed(
         elif src.is_dir():
             all_files.extend(sorted(src.rglob(glob_pattern)))
         else:
-            print(f"  [skip] not found: {src}", file=sys.stderr)
+            print(f"  [!] not found: {src}", file=sys.stderr)
+            stats["errors"] += 1
 
     if not all_files:
         print("No files found to seed.")
@@ -319,82 +326,102 @@ def seed(
         mode = "/store (agent-curated, verbatim)"
     print(f"[cogito seed] {len(all_files)} file(s) — write path: {mode}\n")
 
-    for path in all_files:
-        file_key = str(path)
-        file_hash = _file_hash(path)
+    # Serialize checkpoint reads, requests and saves across importers in this home.
+    with nullcontext() if dry_run else FileLock(_state_path().with_name("seed.lock")):
+        state = _load_state()
+        chunk_state = _load_chunk_state()
+        destination = _hash_text(base_url.rstrip("/"))
+        for path in all_files:
+            file_key = f"{destination}:{path}"
+            file_hash = _file_hash(path)
 
-        if not force and state.get(file_key) == file_hash:
-            stats["files_skipped"] += 1
-            if verbose:
-                print(f"  [=] {path.name}  (unchanged)")
-            continue
-
-        chunks = _chunks_from_file(path)
-        if not chunks:
-            state[file_key] = file_hash
-            continue
-
-        print(f"  [→] {path.name}  {len(chunks)} chunk(s)")
-        stats["chunks_read"] += len(chunks)
-
-        file_facts = 0
-        file_errors = 0
-
-        for i, chunk in enumerate(chunks, 1):
-            if use_add or verbatim_fallback:
-                items = [chunk]
-            else:
-                try:
-                    items = _curate(chunk, endpoint, token, model, timeout)
-                except RuntimeError as exc:
-                    print(f"      [!] chunk {i}: {exc}", file=sys.stderr)
-                    file_errors += 1
-                    stats["errors"] += 1
-                    continue
-            for item in items:
-                # Keep existing verbatim hashes. Retry other modes only for
-                # unacknowledged items of this exact file revision and endpoint.
-                if verbatim_fallback:
-                    key = _hash_text(item)
-                else:
-                    route = "add" if use_add else "curated"
-                    key = route + ":" + _hash_text(json.dumps([base_url, file_key, file_hash, i, item]))
-                if key in chunk_state:
-                    if verbose:
-                        print(f"      [{i}/{len(chunks)}] already acknowledged, skip")
-                    continue
-                if dry_run:
-                    print(f"      [{i}/{len(chunks)}] DRY: {item[:100]!r}")
-                    continue
-                try:
-                    status, written = _write(base_url, item, use_add=use_add)
-                except Exception as exc:
-                    print(f"      [!] chunk {i}: {exc}", file=sys.stderr)
-                    file_errors += 1
-                    stats["errors"] += 1
-                    continue
-                chunk_state.add(key)
-                if status == "queued":
-                    stats["queued"] += 1
-                elif status == "duplicate":
-                    stats["duplicates"] += 1
-                file_facts += len(written)
-                stats["facts_written"] += len(written)
+            if not force and state.get(file_key) == file_hash:
+                stats["files_skipped"] += 1
                 if verbose:
-                    for fact in written:
-                        print(f"      + {fact[:100]}")
-                if delay_ms:
-                    time.sleep(delay_ms / 1000)
+                    print(f"  [=] {path.name}  (unchanged)")
+                continue
 
-        if not dry_run and file_errors == 0:
-            state[file_key] = file_hash
+            if not force and not dry_run and state.get(str(path)) == file_hash and file_key not in state:
+                print(f"  [!] {path.name}: legacy checkpoint has no destination. "
+                      "Check the target and use --force only if safe to resend.", file=sys.stderr)
+                stats["errors"] += 1
+                continue
+            chunks = _chunks_from_file(path)
+            if not chunks:
+                state[file_key] = file_hash
+                continue
 
-        stats["files_processed"] += 1
-        print(f"      done — +{file_facts} facts  ({file_errors} errors)")
+            print(f"  [→] {path.name}  {len(chunks)} chunk(s)")
+            stats["chunks_read"] += len(chunks)
+
+            file_facts = 0
+            file_errors = 0
+
+            for i, chunk in enumerate(chunks, 1):
+                if use_add or verbatim_fallback:
+                    items = [chunk]
+                else:
+                    try:
+                        items = _curate(chunk, endpoint, token, model, timeout)
+                    except RuntimeError as exc:
+                        print(f"      [!] chunk {i}: {exc}", file=sys.stderr)
+                        file_errors += 1
+                        stats["errors"] += 1
+                        continue
+                for item in items:
+                    # Retain unscoped checkpoint entries for older installations.
+                    if verbatim_fallback:
+                        digest = _hash_text(item)
+                        key = f"{destination}:{digest}"
+                        if not force and not dry_run and key not in chunk_state and digest in chunk_state:
+                            print(f"  [!] chunk {i}: legacy acknowledgement has no destination. "
+                                  "Verify before resending with --force.", file=sys.stderr)
+                            stats["errors"] += 1
+                            file_errors += 1
+                            continue
+                    else:
+                        route = "add" if use_add else "curated"
+                        key = route + ":" + _hash_text(json.dumps([base_url, file_key, file_hash, i, item]))
+                    if key in chunk_state:
+                        if verbose:
+                            print(f"      [{i}/{len(chunks)}] already acknowledged, skip")
+                        continue
+                    if dry_run:
+                        print(f"      [{i}/{len(chunks)}] DRY: {item[:100]!r}")
+                        continue
+                    try:
+                        status, written = _write(base_url, item, use_add=use_add)
+                    except Exception as exc:
+                        print(f"      [!] chunk {i}: {exc}", file=sys.stderr)
+                        file_errors += 1
+                        stats["errors"] += 1
+                        continue
+                    chunk_state.add(key)
+                    if status == "queued":
+                        stats["queued"] += 1
+                    elif status == "duplicate":
+                        stats["duplicates"] += 1
+                    file_facts += len(written)
+                    stats["facts_written"] += len(written)
+                    if verbose:
+                        for fact in written:
+                            print(f"      + {fact[:100]}")
+                    if delay_ms:
+                        time.sleep(delay_ms / 1000)
+
+            if file_errors:
+                state.pop(file_key, None)
+            elif not dry_run:
+                state[file_key] = file_hash
+
+            stats["files_processed"] += 1
+            print(f"      done — +{file_facts} facts  ({file_errors} errors)")
+
+        if not dry_run:
+            _write_checkpoint(_chunk_state_path(), sorted(chunk_state))
+            _write_checkpoint(_state_path(), state)
 
     if not dry_run:
-        _save_state(state)
-        _save_chunk_state(chunk_state)
         try:
             count_after = _check_server(base_url)
             print(f"\n[cogito seed] Done. {count_after} memories in store.")

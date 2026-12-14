@@ -78,3 +78,47 @@ def test_curator_failure_leaves_file_retryable(batch, monkeypatch):
     assert seed.seed([file], "http://127.0.0.1:1")["errors"] == 1
     assert seed.seed([file], "http://127.0.0.1:1")["errors"] == 0
     assert seed.seed([file], "http://127.0.0.1:1")["files_skipped"] == 1
+
+
+def test_destination_and_legacy_handoff(batch):
+    file, replies, sent = batch
+    seed._write_checkpoint(seed._state_path(), {str(file): seed._file_hash(file)})
+    seed._write_checkpoint(seed._chunk_state_path(), [seed._hash_text("First item")])
+    a, b = "http://127.0.0.1:1010", "http://127.0.0.1:2020"
+    assert seed.seed([file], a)["errors"] == 1
+    assert not sent
+    replies.extend({"status": "stored", "id": str(i)} for i in range(4))
+    for url in (a, b):
+        assert seed.seed([file], url, force=True)["facts_written"] == 2
+        assert seed.seed([file], url, force=True)["facts_written"] == 0
+        assert seed.seed([file], url)["files_skipped"] == 1
+    assert sent == ["First item", "Second item"] * 2
+
+
+def test_overlapping_imports_share_acknowledgements(batch, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    file, _, sent = batch
+    entered, waiting = threading.Event(), threading.Event()
+
+    def ready(url):
+        if entered.is_set():
+            waiting.set()
+        return 0
+
+    def write(url, text, *, use_add):
+        sent.append(text)
+        entered.set()
+        assert waiting.wait(5)
+        return "stored", [text]
+
+    monkeypatch.setattr(seed, "_write", write)
+    monkeypatch.setattr(seed, "_check_server", ready)
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(seed.seed, [file], "http://127.0.0.1:1")
+        assert entered.wait(5)
+        other = pool.submit(seed.seed, [file], "http://127.0.0.1:1")
+        assert first.result()["facts_written"] == 2
+        assert other.result()["files_skipped"] == 1
+    assert sent == ["First item", "Second item"]
