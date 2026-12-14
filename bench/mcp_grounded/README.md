@@ -89,3 +89,28 @@ model identity and per-question timing.
 The frozen synthetic set measures literal recovery with one local reader.
 It keeps the retrieval metrics separate from answer correctness and source
 support. Compare runs at the same reader, settings and runtime versions.
+
+## 0.3.0rc2 replay
+
+All 15 requests reached the default query route and completed. Recall
+returned all required IDs and made every required value visible for the 12
+answerable questions. Every displayed span matched its original text and
+offset. The long note ranked first and the reader received the passage at
+character 72,729. The three retrieved old decisions carried supersession
+markers in current recall. All three historical queries excluded the later
+correction records.
+
+| Measure | Default MCP recall | No memory |
+| --- | ---: | ---: |
+| Answerable questions answered correctly | 12/12 | 0/12 |
+| Grounded outcomes including justified abstention | 14/15 | 3/15 |
+| Supported claims | 14/15 | 0 returned |
+| Grounded current corrections | 3/3 | 0/3 |
+| Grounded pre-correction answers | 3/3 | 0/3 |
+| Justified abstentions | 2/3 | 3/3 |
+| Transport and reader errors | 0/15 | 0/15 |
+
+The reader transferred the neighboring Fern ferry's 86-credit surcharge to the
+Bracken ferry. Its quote named Fern, so the replay graded the citation as
+unsupported for the question. The receipt records the per-question ranks,
+all reader claims, and the full no-memory control. [Run receipt](results-0.3.0rc2.json)
