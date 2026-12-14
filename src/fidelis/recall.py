@@ -26,9 +26,94 @@ import json
 import re
 import urllib.error
 import urllib.request
-from typing import Any
+from typing import Any, NamedTuple
 
+from fidelis.evidence_status import exact_text_spans
+from fidelis.recall_b import _candidate_key
 from fidelis.recall_b import recall_b as _stage1
+
+
+_FILTER_PROMPT_BYTES = 16_384
+
+
+class _FilterContext(NamedTuple):
+    message: str | None
+    slots: list[int]
+    omission: str
+    excerpts_partial: bool
+
+    def coverage_tag(self, total: int) -> str:
+        return f"|llm_candidates_partial:{len(self.slots)}/{total}" if self.omission else ""
+
+
+def _bounded_filter_context(
+    system: str,
+    query: str,
+    candidates: list[dict],
+    instruction: str,
+    *,
+    preview_chars: int,
+    max_bytes: int,
+) -> _FilterContext:
+    """Pack complete candidate evidence in local rank order for one model call."""
+    prefix = f"Query: {query}\n\nCandidate memories:\n"
+    suffix = f"\n\n{instruction}"
+    available = max_bytes - len((system + prefix + suffix).encode("utf-8"))
+    if available < 0:
+        return _FilterContext(None, [], "evidence_budget", False)
+
+    lines, slots = [], []
+    omission = ""
+    excerpts_partial = False
+    for slot, candidate in enumerate(candidates):
+        rerank_status = candidate.get("rerank_status")
+        if rerank_status in ("invalid_span", "evidence_budget"):
+            omission = omission or rerank_status
+            continue
+        text = candidate["text"]
+        matches = candidate.get("matched_spans")
+        if matches:
+            exact = exact_text_spans(candidate, text)
+            if not exact or len(exact) != len(matches):
+                omission = omission or "invalid_span"
+                continue
+            excerpt = " ".join(
+                f'(chars {span["start"]}:{span["end"]}) '
+                f'{json.dumps(span["text"], ensure_ascii=False)}'
+                for span in exact
+            )
+            partial = len(exact) != 1 or (exact[0]["start"], exact[0]["end"]) != (0, len(text))
+        else:
+            excerpt = text[:preview_chars].replace("\n", " ")
+            partial = len(text) > preview_chars
+        line = f"[{len(lines) + 1}] {excerpt}"
+        needed = len(line.encode("utf-8")) + bool(lines)
+        if needed > available:
+            omission = "evidence_budget"
+            continue
+        available -= needed
+        lines.append(line)
+        slots.append(slot)
+        excerpts_partial |= partial
+
+    message = prefix + "\n".join(lines) + suffix if lines else None
+    return _FilterContext(message, slots, omission, excerpts_partial)
+
+
+def _merge_filter_results(
+    candidates: list[dict], slots: list[int], selected: list[dict],
+) -> list[dict]:
+    """Apply model decisions to assessed slots and preserve all unseen candidates."""
+    if len(slots) == len(candidates):
+        return selected
+    assessed = set(slots)
+    ranked = iter(selected)
+    merged = []
+    for slot, candidate in enumerate(candidates):
+        item = next(ranked, None) if slot in assessed else candidate
+        if item is not None:
+            merged.append(item)
+    return merged
 
 
 def recall(
@@ -85,8 +170,10 @@ def recall(
         if since_applied:
             filter_method = f"{filter_method}|since_filter" if filter_method != "filter" else "since_filter"
 
-    # Method tag: just "filter" when clean, compound when fallback
-    method = f"{stage1_method}|{filter_method}" if filter_method != "filter" else "filter"
+    method = (
+        f"{stage1_method}|{filter_method}"
+        if filter_method != "filter" or "|rerank_" in stage1_method else "filter"
+    )
     return selected, method
 
 
@@ -110,12 +197,6 @@ def _filter(
     model = cfg.get("filter_model", "anthropic/claude-haiku-4-5")
     timeout = cfg.get("filter_timeout_ms", 12000) / 1000
 
-    lines = [
-        f"[{i+1}] {c['text'][:150].replace(chr(10), ' ')}"
-        for i, c in enumerate(candidates)
-    ]
-    candidates_block = "\n".join(lines)
-
     system = (
         "You are a relevance filter for a memory retrieval system. "
         "Decide which numbered memories are relevant to the query. "
@@ -124,11 +205,23 @@ def _filter(
         "No explanation, no other text. "
         "Examples: [1, 4, 7]   or   []"
     )
-    user = (
-        f"Query: {query}\n\n"
-        f"Candidate memories:\n{candidates_block}\n\n"
-        "Return a JSON array of the relevant memory numbers."
+    context = _bounded_filter_context(
+        system, query, candidates, "Return a JSON array of the relevant memory numbers.",
+        preview_chars=150, max_bytes=_FILTER_PROMPT_BYTES,
     )
+    if context.message is None:
+        if context.omission == "invalid_span":
+            return candidates, "fallback_invalid_span"
+        return candidates, "fallback_filter_budget" if candidates else "fallback_filter_empty"
+    shown = [candidates[slot] for slot in context.slots]
+
+    def merge(selected: list[dict], method: str) -> tuple[list[dict], str]:
+        if method != "filter":
+            return candidates, method
+        return (
+            _merge_filter_results(candidates, context.slots, selected),
+            method + context.coverage_tag(len(candidates)),
+        )
 
     # Qwen3 thinking models (qwen3, qwen3.5) need the native Ollama API to
     # disable thinking mode — /v1/chat/completions returns empty content for these.
@@ -136,13 +229,15 @@ def _filter(
     is_thinking_model = model.startswith("qwen3") or model.startswith("qwen3.5")
 
     if is_ollama_local and is_thinking_model:
-        return _filter_ollama_native(query, model, system, user, candidates, endpoint, timeout)
+        return merge(*_filter_ollama_native(
+            query, model, system, context.message, shown, endpoint, timeout,
+        ))
 
     payload = json.dumps({
         "model": model,
         "messages": [
             {"role": "system", "content": system},
-            {"role": "user", "content": user},
+            {"role": "user", "content": context.message},
         ],
         "max_tokens": 150,
         "temperature": 0,
@@ -162,7 +257,7 @@ def _filter(
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             result = json.loads(resp.read())
         raw_output = result["choices"][0]["message"]["content"].strip()
-        return _parse_indices(raw_output, candidates)
+        return merge(*_parse_indices(raw_output, shown))
     except urllib.error.URLError as e:
         reason = getattr(e, "reason", str(e))
         return candidates, f"fallback_unreachable:{reason}"
@@ -352,20 +447,26 @@ def _jaccard(a: frozenset, b: frozenset) -> float:
 
 
 def _dedup_candidates(candidates: list[dict], threshold: float = 0.8) -> list[dict]:
-    """
-    Collapse near-identical candidates, keeping the first (highest-ranked) of each
-    cluster. Input order is preserved; a candidate whose normalized shingle set is
-    >= `threshold` Jaccard-similar to an already-kept candidate is dropped.
-    Deterministic, no model calls.
+    """Deduplicate parent identities and legacy near-copies in rank order.
+
+    Passage hits may share boilerplate yet point to distinct canonical reports.
+    Only stable parent identity (or exact text if unavailable) can collapse
+    those candidates. Whole-record legacy hits retain their shingle heuristic.
     """
     kept: list[dict] = []
+    seen: set[str] = set()
     kept_sigs: list[frozenset] = []
-    for c in candidates:
-        sig = _shingles(_normalize_for_dedup(c.get("text", "")))
-        if any(_jaccard(sig, s) >= threshold for s in kept_sigs):
+    for candidate in candidates:
+        key = _candidate_key(candidate)
+        if key in seen:
             continue
-        kept.append(c)
-        kept_sigs.append(sig)
+        if not candidate.get("matched_spans"):
+            sig = _shingles(_normalize_for_dedup(candidate.get("text", "")))
+            if any(_jaccard(sig, previous) >= threshold for previous in kept_sigs):
+                continue
+            kept_sigs.append(sig)
+        kept.append(candidate)
+        seen.add(key)
     return kept
 
 
