@@ -235,6 +235,23 @@ def test_executes_verified_source_with_shadowing_bytecode_present(tmp_path, runt
     assert not list(tmp_path.glob("fidelis-eval-source-*"))
 
 
+def test_worker_rejects_changed_frozen_runtime(tmp_path, runtime):
+    first = tmp_path / "first"
+    first.mkdir()
+    adapter = fidelis_adapter.create(first, runtime)
+    try:
+        report = adapter.index((_session("s00001", "the sky is blue"),))
+    finally:
+        adapter.close()
+    second = tmp_path / "second"
+    second.mkdir()
+    observed = report.details["fidelis"]
+    drifted = {**observed, "python": "0.0.0"}
+    with pytest.raises(ValueError, match="runtime differs from the frozen identity"):
+        fidelis_adapter.create(second, {**runtime, "runtime_identity": drifted})
+    assert not list(tmp_path.glob("fidelis-eval-source-*"))
+
+
 def test_exact_span_uses_unicode_code_points():
     fidelis_adapter._validate_spans("🎉 café", [{"start": 2, "end": 6, "text": "café"}])
 

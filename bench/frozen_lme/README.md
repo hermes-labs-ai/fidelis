@@ -49,8 +49,10 @@ done
 Freeze verifies the reader and judge identities and exercises each configured
 memory arm on a synthetic session. Reuse the same manifest and output directory
 with `--cohort full`. Fidelis workers verify a temporary copy of the Python
-source before importing it. If a run stops during a checkpoint write, rerun the
-same command to resume from the last complete entry.
+source before importing it. Freeze records each Fidelis worker's Python
+version and direct runtime dependency versions. If a run stops during a
+checkpoint write, rerun the same command to resume from the last complete
+entry.
 
 The summary keeps error rows in the QA denominator and
 withholds paired inference if an arm in the comparison family had errors.

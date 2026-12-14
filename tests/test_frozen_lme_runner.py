@@ -254,11 +254,25 @@ def test_preflight_exercises_each_arm_in_disposable_state(tmp_path, monkeypatch)
 
     def adapter(spec, state):
         states.append(state)
+        if spec["adapter"] == "fidelis":
+            system = SyntheticSystem(state)
+            index = system.index
+
+            def report(sessions):
+                index(sessions)
+                return IndexReport(1, details={"fidelis": {"python": "3.12.13"}})
+
+            system.index = report
+            return system
         return SyntheticSystem(state)
 
     monkeypatch.setattr(run, "_adapter", adapter)
-    systems = {name: {"adapter": name} for name in ("fidelis", "bm25", "no-memory")}
+    systems = {
+        name: {"adapter": name, "config": {}} for name in ("fidelis", "bm25", "no-memory")
+    }
     run._preflight({"systems": systems, "reader": {}, "judge": {}}, tmp_path)
+    assert systems["fidelis"]["config"]["runtime_identity"] == {"python": "3.12.13"}
+    assert systems["bm25"]["config"] == {}
     assert len(set(states)) == 2
     assert not any(state.exists() for state in states)
 

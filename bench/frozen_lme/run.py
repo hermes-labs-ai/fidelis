@@ -173,6 +173,8 @@ def _preflight(config: dict, scratch: Path) -> None:
                         raise RuntimeError(report.infrastructure_error or "synthetic index failed")
                     if not adapter.search("What atlas does Alder Observatory use?", probe.date, 1):
                         raise RuntimeError("synthetic query returned no items")
+                    if spec["adapter"] == "fidelis":
+                        spec["config"]["runtime_identity"] = report.details["fidelis"]
                 finally:
                     adapter.close()
         except Exception as exc:

@@ -13,6 +13,7 @@ from importlib.util import find_spec
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import select
 import signal
@@ -188,9 +189,14 @@ def _serve(config_path: str, listener_fd: str, ready_fd: str) -> None:
                 signal.SIGTERM, lambda *_: threading.Thread(target=httpd.shutdown).start()
             )
 
-            runtime = {"version": fidelis.__version__, "source_sha256": actual_sha256}
+            runtime = {
+                "version": fidelis.__version__,
+                "source_sha256": actual_sha256,
+                "python": platform.python_version(),
+            }
             runtime["dependencies"] = {
-                name: distribution_version(name) for name in ("mem0ai", "chromadb", "ollama")
+                name: distribution_version(name)
+                for name in ("mem0ai", "chromadb", "ollama", "filelock")
             }
             ready.write(json.dumps(runtime))
         except Exception as exc:
@@ -236,9 +242,9 @@ class FidelisAdapter:
         self._by_text: dict[str, list[tuple[str, str]]] = defaultdict(list)
         self._indexed = False
         self.query_diagnostics: dict[str, int] = {}
-        self._runtime = self._start()
+        self._runtime = self._start(config.get("runtime_identity"))
 
-    def _start(self) -> dict:
+    def _start(self, expected_runtime: dict | None) -> dict:
         options_file = self._state / "runtime.json"
         options_file.write_text(json.dumps(self._config))
         (self._state / "service.json").write_text("{}")
@@ -293,6 +299,8 @@ class FidelisAdapter:
             runtime = json.loads(response)
             if runtime.get("error"):
                 raise RuntimeError(runtime["error"])
+            if expected_runtime is not None and runtime != expected_runtime:
+                raise ValueError("Fidelis runtime differs from the frozen identity")
             return runtime
         except BaseException:
             self.close()
