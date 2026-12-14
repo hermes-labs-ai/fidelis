@@ -105,8 +105,8 @@ For Gemini CLI, put `uvx` on PATH and install the extension once.
 gemini extensions install https://github.com/hermes-labs-ai/fidelis --ref v0.3.0
 ```
 
-For manual stdio configuration, make `uvx` available on the MCP client's PATH.
-The PyPI distribution is also a console launcher.
+For a client with manual stdio configuration, the PyPI distribution is also
+a console launcher. Make `uvx` available on the MCP client's PATH.
 
 ```json
 {
