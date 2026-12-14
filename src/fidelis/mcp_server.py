@@ -1577,6 +1577,9 @@ def _tool_fidelis_recall(arguments: dict) -> str:
         coverage_warning = "Search coverage is partial after a candidate search failure."
     elif coverage.get("canonical_embedding") == "incompatible":
         coverage_warning = "Canonical vector search was unavailable for this request."
+    elif (coverage.get("canonical_embedding") == "unverified"
+          and coverage.get("historical_index") != "complete_proven_at_backfill"):
+        coverage_warning = "Some canonical vectors could not be attributed to the active embedding model."
     elif coverage.get("passage_search") == "unavailable":
         coverage_warning = "Passage vector search was unavailable for this request."
     elif coverage.get("rerank") == "failed" or str(res.get("method") or "").startswith(

@@ -198,11 +198,13 @@ an isolated Python 3.10 or newer environment with `python -m pip install .`.
 The offline command uses the macOS and Linux store lease. Use matching builds
 of the service and MCP client when upgrading.
 
-New verbatim writes use strict embedding windows. Existing records may have a
-vector derived from a prefix of the original text. The offline backfill checks
-the old vectors against the configured embedding model and writes any needed
-passage vectors into a model-revision-specific Chroma collection. It preserves
-canonical text, IDs, vectors, metadata, and recorded and validity times.
+New verbatim writes use strict embedding windows and record the embedding
+model digest alongside their canonical vector. Recall ranks canonical vectors
+attributed to the active digest. After upgrading or changing models, run the
+offline backfill to generate active-revision passage vectors for existing
+records, including short records with older or unknown vector provenance.
+The backfill preserves canonical text, IDs, vectors, metadata, and recorded
+and validity times.
 
 Stop the Fidelis service, queue writers, and any direct Chroma clients using the
 target before inspecting or applying. Back up the stopped store directory
@@ -262,9 +264,9 @@ Changes confined to another namespace can preserve this proof. A scoped
 change or an unavailable check returns live coverage to `legacy_unverified`.
 Stop the service and rerun the same apply command to refresh a receipt.
 When the selected scope still matches, applying can refresh the receipt
-without re-embedding any record. The original vector's model identity is
-generally unknown. Matching a newly computed strict vector verifies that it
-can serve the current embedding revision.
+without re-embedding any record. Receipts issued before model attribution
+are refreshed by a new scan. Records remain available by ID and eligible for
+verified lexical search while their active-revision passage vectors are rebuilt.
 
 If the configured model's vector dimensions differ from the existing canonical
 collection, backfilled passage hits can still be retrieved and records still
@@ -525,7 +527,7 @@ historical backfill for the active snapshot.
 | `rerank` | `ok`, `partial`, `failed`, or `not_run`. |
 | `failed_probes` | Number of candidate probes that failed. |
 | `historical_index` | `legacy_unverified` without a current scope receipt, `partial` for an incomplete scan, or `complete_proven_at_backfill`. See the [offline backfill procedure](#backfill-existing-embedding-coverage). |
-| `canonical_embedding` | `available` or `incompatible`. An incompatible legacy vector index can still supply canonical records by ID while partial retrieval uses eligible passage vectors and scoped lexical postings. |
+| `canonical_embedding` | `available` when scoped canonical vectors match the active digest, `unverified` when some vectors have a different or unknown digest, or `incompatible` when canonical dimensions differ. Verified active-revision passages and scoped lexical postings can still retrieve the corresponding records. |
 | `passage_search` | `available`, `unavailable`, or `not_run`. If the passage index is unavailable, available canonical and lexical hits remain eligible and query coverage is partial. |
 | `sparse_search` | `ok`, `incomplete`, `budget_exhausted`, `failed`, or `not_run` for exact lexical candidate search. `incomplete` records a write or cleanup gap. A gap, failure or budget limit makes query coverage partial. |
 

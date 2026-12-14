@@ -145,7 +145,11 @@ def _load_checkpoint(path: Path) -> _Checkpoint | None:
     except (OSError, ValueError) as exc:
         raise BackfillError("unreadable backfill checkpoint") from exc
     try:
-        if raw["version"] != 1:
+        if raw["version"] == 1:
+            # Older receipts could accept a short canonical vector by value.
+            # Recheck those rows under the model-attribution contract.
+            return None
+        if raw["version"] != 2:
             raise ValueError("checkpoint version")
         progress = _Progress(**raw["progress"])
         counts = (progress.cursor, progress.checked, progress.unindexable)
@@ -169,7 +173,7 @@ def _save_progress(path: Path, checkpoint: _Checkpoint) -> None:
     ) as file:
         temp = Path(file.name)
         try:
-            json.dump({"version": 1, **asdict(checkpoint)}, file)
+            json.dump({"version": 2, **asdict(checkpoint)}, file)
             file.flush()
             os.fsync(file.fileno())
             os.replace(temp, path)
