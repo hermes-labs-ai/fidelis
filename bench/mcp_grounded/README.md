@@ -113,4 +113,4 @@ correction records.
 The reader transferred the neighboring Fern ferry's 86-credit surcharge to the
 Bracken ferry. Its quote named Fern, so the replay graded the citation as
 unsupported for the question. The receipt records the per-question ranks,
-all reader claims, and the full no-memory control. [Run receipt](results-0.3.0rc2.json)
+all reader claims, and the full no-memory control. [Run receipt](results-0.3.0rc2.json) · [Measured runner](https://github.com/hermes-labs-ai/fidelis/blob/b99a053302c9edb7ce45ded4efc8f09610646af4/bench/mcp_grounded/replay.py)

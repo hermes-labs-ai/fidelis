@@ -127,7 +127,12 @@ class Bridge:
             self.sequence += 1
             msg["id"] = self.sequence
         self.process.stdin.write(json.dumps(msg).encode() + b"\n")
-        await asyncio.wait_for(self.process.stdin.drain(), timeout=10)
+        try:
+            await asyncio.wait_for(self.process.stdin.drain(), timeout=10)
+        except asyncio.TimeoutError:
+            if not notification:
+                self.expired.add(self.sequence)
+            raise
         if notification:
             return None
         event_loop = asyncio.get_running_loop()
