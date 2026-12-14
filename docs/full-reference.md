@@ -273,7 +273,9 @@ Inspect those IDs before retrying the input. CLI partial outcomes exit nonzero.
 
 A queued verbatim record retains its ID and transfers its reserved slot
 through verified persistence. Queued extraction retains its original source
-slot while its extracted outputs require additional headroom. A partial or
+slot while its extracted outputs require additional headroom. If extraction
+produces no facts and performs no writes, verbatim fallback uses the reserved
+slot. A partial or
 interrupted extraction with verified mutations becomes a retained dead-letter
 record for inspection. Replay leaves these terminal sources available for review.
 Unknown write readback blocks admission across restart until the actual stored

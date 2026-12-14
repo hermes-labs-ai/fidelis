@@ -239,8 +239,12 @@ class StoreBudget:
         if dead.is_symlink():
             raise BudgetHeld("dead-letter directory must be owned by the queue")
         try:
-            paths = chain(self.queue.glob("*.json"), dead.glob("*.json"))
-            return [(path, self.read_source(path)) for path in paths]
+            try:
+                dead_paths = list(dead.iterdir())
+            except FileNotFoundError:
+                dead_paths = []
+            paths = chain(self.queue.iterdir(), dead_paths)
+            return [(path, self.read_source(path)) for path in paths if path.suffix == ".json"]
         except OSError as exc:
             raise BudgetHeld("retained queue inventory is unavailable") from exc
 

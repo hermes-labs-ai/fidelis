@@ -374,17 +374,17 @@ def queue_write(
 
 
 def queued_count() -> int:
-    qdir = _queue_dir()
-    if not qdir.exists():
+    try:
+        return sum(1 for path in _queue_dir().iterdir() if path.suffix == ".json" and path.is_file())
+    except FileNotFoundError:
         return 0
-    return len([p for p in qdir.glob("*.json") if p.is_file()])
 
 
 def dead_count() -> int:
-    ddir = _dead_dir()
-    if not ddir.exists():
+    try:
+        return sum(1 for path in _dead_dir().iterdir() if path.suffix == ".json" and path.is_file())
+    except FileNotFoundError:
         return 0
-    return len(list(ddir.glob("*.json")))
 
 
 def _embed_bounded(embedding_model, text: str, **kwargs):
@@ -591,7 +591,10 @@ def _replay_budgeted(memory, user_id: str, budget) -> dict:
              "failed": 0, "dead_lettered": 0, "partial": 0}
     if not qdir.exists():
         return stats
-    pending_files = sorted(qdir.glob("*.json"))
+    try:
+        pending_files = sorted(path for path in qdir.iterdir() if path.suffix == ".json")
+    except OSError:
+        return {**stats, **rejection("budget_unavailable"), "remaining": None}
     if pending_files:
         try:
             with budget.locked():
@@ -664,9 +667,14 @@ def _replay_budgeted(memory, user_id: str, budget) -> dict:
                 else:
                     actual = outcome(audit, result)
                 if actual is None and not _usable_extracted_memories(result):
-                    # Raw extraction keeps its own source slot even when it
-                    # degrades to a single verbatim output: no speculative
-                    # transfer or deletion makes room for it.
+                    # Extraction made no change. Commit the verbatim decision
+                    # before using the source slot, so a retry cannot extract
+                    # again after the canonical write starts.
+                    with budget.locked():
+                        rec.update(kind="store", original_kind="add")
+                        _atomic_write_json(qfile, rec)
+                        _sync_directory(qfile.parent)
+                    audit.verbatim = True
                     _replay_verbatim(run, rec)
                     stats["replayed_verbatim"] += 1
             if actual is not None:

@@ -385,8 +385,32 @@ def test_corrupt_legacy_source_retains_its_slot_without_blocking_healthy_replay(
     assert memory._fidelis_budget.retained(memory.vector_store) == 2
 
 
+@pytest.mark.parametrize("blocked_directory", ["active", "dead"])
+def test_inaccessible_queue_inventory_does_not_approve_excess_growth(tmp_path, monkeypatch, blocked_directory):
+    from pathlib import Path
+
+    memory = memory_for(tmp_path, 2)
+    assert degrade.safe_add(memory, "Synthetic persisted record.", "agent", kind="store")["status"] == "stored"
+    _, source = queued_source(memory, "Synthetic retained source already reserved the final slot.")
+    if blocked_directory == "dead":
+        degrade._move_to_dead(source)
+    blocked = degrade._queue_dir() if blocked_directory == "active" else degrade._dead_dir()
+    original = Path.iterdir
+
+    def iterdir(path):
+        if path == blocked:
+            raise PermissionError("synthetic directory read denial")
+        return original(path)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    refusal = degrade.safe_add(memory, "Synthetic growth must be denied.", "agent", kind="store")
+    assert refusal["status"] == "rejected" and refusal["reason"] == "budget_unavailable"
+    assert len(memory.vector_store.rows) == 1
+
+
 def test_interrupted_verbatim_replay_settles_at_capacity_during_outage(tmp_path):
     memory = memory_for(tmp_path, 1)
+    degrade.configure_temporal(tmp_path / "store")
     text = "The synthetic verbatim source already committed before interruption."
     record_id, source = queued_source(memory, text)
     run, _ = memory._fidelis_budget.guard(memory, source=source, verbatim=True)
@@ -413,6 +437,19 @@ def test_extraction_queue_retains_source_slot_and_terminal_partial(tmp_path):
     calls = memory.llm.calls
     assert degrade.replay_queue(memory, "agent")["replayed"] == 0
     assert memory.llm.calls == calls
+
+
+def test_queued_empty_extraction_can_use_its_reserved_slot(tmp_path):
+    memory = memory_for(tmp_path, 1)
+    text = "Synthetic raw input retained verbatim when extraction is empty."
+    record_id, source = queued_source(memory, text, kind="add")
+    memory.llm.actions = []
+
+    replay = degrade.replay_queue(memory, "agent")
+
+    assert replay["replayed"] == replay["replayed_verbatim"] == 1
+    assert not source.exists() and memory.vector_store.rows[record_id]["data"] == text
+    assert memory._fidelis_budget.retained(memory.vector_store) == 1
 
 
 @pytest.mark.parametrize("state", ["match", "absent", "unknown"])
