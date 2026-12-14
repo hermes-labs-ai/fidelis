@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          ref: 9e4aa7744d8867516ffcff5b8b10790966a29950
+          ref: d013077d8b7828968a048e19970a1b01c15601e4
           path: candidate-source
 
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
@@ -54,12 +54,20 @@ jobs:
         run: |
           work="$RUNNER_TEMP/fidelis-provider"
           git -C candidate-source rev-parse HEAD | tee receipts/candidate-commit.txt
-          test "$(cat receipts/candidate-commit.txt)" = 9e4aa7744d8867516ffcff5b8b10790966a29950
+          test "$(cat receipts/candidate-commit.txt)" = d013077d8b7828968a048e19970a1b01c15601e4
           git -C candidate-source diff --exit-code HEAD
           python -m venv "$work/candidate"
-          "$work/candidate/bin/python" -m pip wheel --no-deps --wheel-dir "$work/candidate-dist" "$GITHUB_WORKSPACE/candidate-source"
-          wheel=fidelis_memory-0.3.0rc2-py3-none-any.whl
-          (cd "$work/candidate-dist" && sha256sum "$wheel") > receipts/SHA256SUMS.candidate-wheel
+          wheel=fidelis_memory-0.3.0-py3-none-any.whl
+          for folder in candidate-dist candidate-repeat-dist; do
+            env -u SOURCE_DATE_EPOCH "$work/candidate/bin/python" -m pip wheel --no-deps \
+              --no-cache-dir --wheel-dir "$work/$folder" "$GITHUB_WORKSPACE/candidate-source"
+            (cd "$work/$folder" && sha256sum "$wheel") > "receipts/SHA256SUMS.$folder"
+          done
+          printf '%s  %s\n' 0250578d8561a5bc5becb3c1011da19164f4e974a66cdc02332f51c49477e1c6 "$wheel" \
+            > receipts/SHA256SUMS.candidate-wheel
+          (cd "$work/candidate-dist" && sha256sum --check "$GITHUB_WORKSPACE/receipts/SHA256SUMS.candidate-wheel")
+          (cd "$work/candidate-repeat-dist" && sha256sum --check "$GITHUB_WORKSPACE/receipts/SHA256SUMS.candidate-wheel")
+          cmp "$work/candidate-dist/$wheel" "$work/candidate-repeat-dist/$wheel"
           python - "$work/candidate-dist/$wheel" <<'PYTHON' > receipts/candidate-source-verification.json
           import json
           import subprocess
@@ -157,7 +165,8 @@ jobs:
             --ollama-port 18619 --ollama-pid "$model_pid" --model-dir "$work/model" \
             --work "$work" --receipts receipts | tee receipts/provider-transition.json
           jq -e '.schema == "fidelis-integrated-provider-transition-v1" and
-            .candidate_commit == "9e4aa7744d8867516ffcff5b8b10790966a29950" and
+            .candidate_commit == "d013077d8b7828968a048e19970a1b01c15601e4" and
+            .candidate_version == "0.3.0" and
             (.transitions | length == 2) and
             (.transitions | all(.fresh_top_five_order_restored == 8)) and
             (.faults | length == 2)' receipts/provider-transition.json

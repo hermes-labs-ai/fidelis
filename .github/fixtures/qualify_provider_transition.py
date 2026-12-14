@@ -25,7 +25,8 @@ from evaluate_embedding_provider import (
 )
 from verify_mcp_ubuntu import request, service
 
-CANDIDATE = "9e4aa7744d8867516ffcff5b8b10790966a29950"
+CANDIDATE = "d013077d8b7828968a048e19970a1b01c15601e4"
+CANDIDATE_VERSION = "0.3.0"
 CANONICAL_MODEL = "_fidelis_embedding_model_digest"
 OBSERVER = Path(__file__).with_name("observe_provider_transition.py").resolve()
 
@@ -165,7 +166,7 @@ def switched(root, receipts, candidate, label, store, ids, model, onnx_port, dig
     shutil.copytree(store, working)
     home = root / f"{label}-before"
     journal = receipts / f"{label}-before-trace.jsonl"
-    with service(candidate, home, local_url(onnx_port), RC, store_path=working,
+    with service(candidate, home, local_url(onnx_port), CANDIDATE_VERSION, store_path=working,
                  launch_args=[OBSERVER, "serve", journal]) as (port, env):
         check_exact_get(port, ids)
         prior = order_and_spans(port, ids, rounds=1)
@@ -177,7 +178,7 @@ def switched(root, receipts, candidate, label, store, ids, model, onnx_port, dig
     save(receipts / f"{label}-offline-backfill.json", backfill)
     offline_snapshot = snapshot(candidate, working, receipts / f"{label}-canonical-offline.json", ids, model)
     journal = receipts / f"{label}-after-trace.jsonl"
-    with service(candidate, root / f"{label}-after", local_url(onnx_port), RC, store_path=working,
+    with service(candidate, root / f"{label}-after", local_url(onnx_port), CANDIDATE_VERSION, store_path=working,
                  launch_args=[OBSERVER, "serve", journal]) as (port, _):
         check_exact_get(port, ids)
         later = order_and_spans(port, ids, rounds=1)
@@ -205,7 +206,8 @@ def qualify(root, args):
         ("candidate-foreign", args.candidate, OLLAMA_DIGEST),
     ):
         home = root / label
-        with service(python, home, local_url(args.ollama_port), RC) as (port, _):
+        version = RC if label == "published-legacy" else CANDIDATE_VERSION
+        with service(python, home, local_url(args.ollama_port), version) as (port, _):
             ids = seed(port)
         seeds[label] = (home / "store", ids, digest)
 
@@ -217,7 +219,7 @@ def qualify(root, args):
         pairs = paired_geometry(args.ollama_port, onnx_port)
         home = root / "fresh"
         trace = args.receipts / "fresh-trace.jsonl"
-        with service(args.candidate, home, local_url(onnx_port), RC,
+        with service(args.candidate, home, local_url(onnx_port), CANDIDATE_VERSION,
                      launch_args=[OBSERVER, "serve", trace]) as (port, _):
             ids = seed(port)
             fresh = order_and_spans(port, ids, rounds=1)
@@ -232,7 +234,7 @@ def qualify(root, args):
             for label, (store, old_ids, old_model) in seeds.items()
         }
         trace = args.receipts / "fault-trace.jsonl"
-        with service(args.candidate, root / "fault", local_url(onnx_port), RC,
+        with service(args.candidate, root / "fault", local_url(onnx_port), CANDIDATE_VERSION,
                      store_path=home / "store", launch_args=[OBSERVER, "serve", trace]) as (port, _):
             order_and_spans(port, ids, rounds=1)
             fault_results = faults(port, onnx_port, ids, trace, fault_file)
@@ -240,7 +242,7 @@ def qualify(root, args):
                                       args.receipts / "fresh-canonical-after-faults.json", ids, digest)
         return {
             "schema": "fidelis-integrated-provider-transition-v1",
-            "candidate_commit": CANDIDATE, "candidate_version": RC,
+            "candidate_commit": CANDIDATE, "candidate_version": CANDIDATE_VERSION,
             "runner_architecture": platform.machine(), "cpu_affinity": sorted(os.sched_getaffinity(0)),
             "corpus_sha256": hashlib.sha256(json.dumps([DOCUMENTS, QUERIES], sort_keys=True).encode()).hexdigest(),
             "n": len(QUERIES), "documents": len(DOCUMENTS),
