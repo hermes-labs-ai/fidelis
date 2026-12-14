@@ -299,3 +299,27 @@ def test_public_mcp_keeps_late_matched_evidence_within_its_byte_cap(monkeypatch)
     assert excerpt in result
     assert "matched span at offset 20000" in result
     assert "id=atlas-relay" in result and "fidelis_get" in result
+
+
+@pytest.mark.parametrize("role", ["rationale", "trigger"])
+def test_clipped_packet_preserves_visible_reason_for_a_decision(role):
+    prefix = "unrelated material " * 250
+    excerpt = f"The {role} was an unexpected slowdown."
+    text = prefix + excerpt
+    required = "rationale_or_trigger"
+    result = {
+        "records": [{
+            "text": text,
+            "evidence_roles": [role],
+            "matched_spans": [{"start": len(prefix), "end": len(text), "text": excerpt}],
+        }],
+        "policy": {"required_evidence_roles": [required]},
+        "covered_roles": [role, required],
+        "missing_roles": [],
+        "disposition": "supported_evidence",
+    }
+    packet = mcp_server._bound_inquiry_mcp_result(result, max_bytes=2_048)
+    assert packet["records"][0]["text"] == excerpt
+    assert packet["covered_roles"] == [role, required]
+    assert packet["missing_roles"] == packet["structural_sufficiency"]["required_missing"] == []
+    assert packet["disposition"] == "partial_evidence"

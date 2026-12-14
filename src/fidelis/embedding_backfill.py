@@ -311,6 +311,9 @@ def _apply_page(index, canonical, user_id: str, rows, progress: _Progress, repor
                 if not payload or payload.get("data") != text or payload.get("user_id") != user_id:
                     raise BackfillError("canonical text or namespace changed")
                 existing = index.window_count(record_id, payload)
+                # index_legacy stages lexical writes with required=True. A failed
+                # replacement raises before the cursor advances, so gap cleanup
+                # cannot acknowledge an incomplete page under our exclusive lease.
                 if index.index_legacy(record_id, payload) <= 0:
                     raise BackfillError("passage materialization was not committed")
                 if existing is not None:

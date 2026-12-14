@@ -1101,8 +1101,8 @@ def recall_hybrid(
           * ``"flagship"``  — + flagship rerank on low-confidence cases when
                               a flagship endpoint is configured.
     top_k:
-        Number of top candidates shown to the reranker (default 5, up to the
-        result limit). The rest of the pool keeps its Stage 1 order.
+        Number of top candidates considered for reranking (default 5), independent
+        of the result limit. The rest of the pool keeps its Stage 1 order.
     temporal_limit:
         Internal response size for callers applying temporal visibility. A
         supplied size retains the ranked pool so temporal ordering can use a
@@ -1137,7 +1137,7 @@ def recall_hybrid(
     limit = limit or cfg.get("recall_limit", 50)
     if limit < 1:
         return [], "no_candidates"
-    top_k = min(top_k or _DEFAULT_FILTER_TOP_K, limit)
+    top_k = top_k or _DEFAULT_FILTER_TOP_K
 
     # Oversample ordinary requests while allowing explicit deeper result limits.
     oversampled_pool = min(

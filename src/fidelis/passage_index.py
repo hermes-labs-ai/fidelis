@@ -199,6 +199,8 @@ class PassageIndex:
                 name=self.collection_name, embedding_function=None,
                 metadata={"hnsw:space": self.metric},
             )
+            # The server and offline backfill each hold an exclusive store_lease
+            # for their lifetime. Only this writer can add passages until reopen.
             self._has_passages = collection.count() > 0
             self._has_shadows = self._has_passages and bool(collection.get(
                 where={"shadow_canonical": True}, limit=1, include=[],

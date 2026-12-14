@@ -1086,12 +1086,12 @@ def _bound_inquiry_mcp_result(
             if isinstance(record, dict) and record.get("text")
             for role in record.get("evidence_roles", [])
         }
+        if visible_roles & {"rationale", "trigger"}:
+            visible_roles.add("rationale_or_trigger")
         bounded["covered_roles"] = [role for role in original_covered if role in visible_roles]
         bounded["missing_roles"] = list(dict.fromkeys([
             *original_missing, *(role for role in original_covered if role not in visible_roles),
         ]))
-        if visible_roles & {"rationale", "trigger"}:
-            visible_roles.add("rationale_or_trigger")
         required_missing = [
             role for role in bounded.get("policy", {}).get("required_evidence_roles", [])
             if role not in visible_roles

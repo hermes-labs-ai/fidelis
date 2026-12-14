@@ -567,3 +567,28 @@ def test_hybrid_lexical_supplement_fills_a_scored_slot_without_moving_an_admissi
     hits, _ = hybrid.recall_hybrid(object(), "reservoir", "field-notes", {}, limit=2)
 
     assert [item["id"] for item in hits] == ["lexical", "admitted-second"]
+
+
+@pytest.mark.parametrize(("tier", "top_k"), [("filter", None), ("flagship", 2)])
+def test_opt_in_reranker_can_promote_a_record_beyond_the_output_limit(
+    dense_pool, simple_rerank, monkeypatch, tier, top_k,
+):
+    dense_pool([_row("first", "First decoy"), _row("second", "Actual decision")])
+    monkeypatch.setattr(hybrid, "classify_query", lambda query: "llm")
+    calls = []
+
+    def transport(request, *, timeout):
+        calls.append(request.full_url)
+        prompt = json.loads(request.data)["messages"][-1]["content"]
+        assert "Actual decision" in prompt
+        return io.BytesIO(b'{"choices":[{"message":{"content":"[2,1]"}}]}')
+
+    monkeypatch.setattr(hybrid.urllib.request, "urlopen", transport)
+    cfg = {f"{tier}_endpoint": "http://unused.invalid", f"{tier}_model": "fixture"}
+    hits, method = hybrid.recall_hybrid(
+        object(), "When was this approved?", "field-notes", cfg, tier=tier, limit=1, top_k=top_k,
+    )
+
+    assert len(calls) == 1
+    assert [hit["id"] for hit in hits] == ["second"]
+    assert method.endswith("|" + tier)
