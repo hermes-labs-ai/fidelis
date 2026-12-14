@@ -267,6 +267,23 @@ def test_worker_rejects_changed_frozen_runtime(tmp_path, runtime):
     assert not list(tmp_path.glob("fidelis-eval-source-*"))
 
 
+def test_rejects_embedding_tag_change_before_query(tmp_path, runtime, monkeypatch):
+    state = tmp_path / "case"
+    state.mkdir()
+    adapter = fidelis_adapter.create(state, runtime)
+    try:
+        assert adapter.index((_session("s00001", "the sky is blue"),)).indexed_sessions == 1
+
+        def reject_model(*_):
+            raise ValueError("the pinned local Ollama embedding model is unavailable")
+
+        monkeypatch.setattr(fidelis_adapter, "_verified_model", reject_model)
+        with pytest.raises(ValueError, match="pinned local Ollama embedding model"):
+            adapter.search("Which color is the sky?", "2024-02-29T03:04", 5)
+    finally:
+        adapter.close()
+
+
 def test_exact_span_uses_unicode_code_points():
     fidelis_adapter._validate_spans("🎉 café", [{"start": 2, "end": 6, "text": "café"}])
 

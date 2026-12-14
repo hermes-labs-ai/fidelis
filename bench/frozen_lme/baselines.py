@@ -74,12 +74,15 @@ class Baseline:
             self.model = config.get("model", "nomic-embed-text:latest")
             self.digest = config.get("model_digest", NOMIC_DIGEST)
             self.opener = build_opener(ProxyHandler({}), _NoRedirect())
-            tags = self._request("/api/tags")
-            if not any(
-                model["name"] == self.model and model["digest"] == self.digest
-                for model in tags["models"]
-            ):
-                raise ValueError("Dense baseline model differs from the frozen identity")
+            self._verify_model()
+
+    def _verify_model(self) -> None:
+        tags = self._request("/api/tags")
+        if not any(
+            model["name"] == self.model and model["digest"] == self.digest
+            for model in tags["models"]
+        ):
+            raise ValueError("Dense baseline model differs from the frozen identity")
 
     def _request(self, path: str, body: dict | None = None) -> dict:
         data = json.dumps(body).encode() if body is not None else None
@@ -91,6 +94,7 @@ class Baseline:
         vectors = []
         for start in range(0, len(texts), 32):
             block = texts[start : start + 32]
+            self._verify_model()
             result = self._request(
                 "/api/embed",
                 {
@@ -99,6 +103,7 @@ class Baseline:
                     "truncate": False,
                 },
             )
+            self._verify_model()
             if len(result["embeddings"]) != len(block):
                 raise ValueError("Ollama returned an incomplete embedding batch")
             vectors.extend(result["embeddings"])

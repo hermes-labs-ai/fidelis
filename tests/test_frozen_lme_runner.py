@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from bench.frozen_lme import dataset, metrics, run
+from bench.frozen_lme.baselines import Baseline, NOMIC_DIGEST
 from bench.frozen_lme.contracts import Hit, IndexReport
 
 
@@ -242,6 +243,32 @@ def test_rejects_missing_adapter_at_configuration(monkeypatch):
                 "judge": {},
             }
         )
+
+
+@pytest.mark.parametrize("change_timing", ["before query", "during query"])
+def test_dense_baseline_rejects_model_drift(monkeypatch, change_timing):
+    digest = NOMIC_DIGEST
+    calls = []
+
+    def request(self, path, body=None):
+        nonlocal digest
+        if path == "/api/tags":
+            return {"models": [{"name": self.model, "digest": digest}]}
+        assert path == "/api/embed"
+        calls.append(body)
+        if change_timing == "during query" and len(calls) == 2:
+            digest = "c" * 64
+        return {"embeddings": [[1.0, 0.0] for _ in body["input"]]}
+
+    monkeypatch.setattr(Baseline, "_request", request)
+    adapter = Baseline("dense", {})
+    question = dataset.load_item(source_row())
+    adapter.index(question.sessions)
+    if change_timing == "before query":
+        digest = "c" * 64
+    with pytest.raises(ValueError, match="model differs from the frozen identity"):
+        adapter.search(question.question, question.date, 2)
+    assert len(calls) == (2 if change_timing == "during query" else 1)
 
 
 def test_preflight_exercises_each_arm_in_disposable_state(tmp_path, monkeypatch):

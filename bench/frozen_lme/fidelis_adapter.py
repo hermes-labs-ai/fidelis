@@ -316,7 +316,11 @@ class FidelisAdapter:
     def _post(self, route: str, payload: dict) -> dict:
         if self._process is None or self._process.poll() is not None:
             raise _ProcessUnavailable("the disposable Fidelis process is unavailable")
-        return _request(self._url + route, payload)
+        url = self._config["ollama_url"]
+        _verified_model(url, self._model["digest"], self._model["name"])
+        result = _request(self._url + route, payload)
+        _verified_model(url, self._model["digest"], self._model["name"])
+        return result
 
     def index(self, sessions: tuple[Session, ...]) -> IndexReport:
         if self._indexed:
