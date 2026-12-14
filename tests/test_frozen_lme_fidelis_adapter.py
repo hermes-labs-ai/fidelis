@@ -3,6 +3,7 @@
 import fcntl
 import os
 from pathlib import Path
+import py_compile
 import sys
 from textwrap import dedent
 
@@ -121,10 +122,6 @@ def runtime(tmp_path, monkeypatch):
             return Handler
         """)
     )
-    for name in ("mem0ai", "chromadb", "ollama"):
-        info = source / f"{name}-0.0.test.dist-info"
-        info.mkdir()
-        (info / "METADATA").write_text(f"Name: {name}\nVersion: 0.0.test\n")
     monkeypatch.setenv("FIDELIS_PARENT_TEST_SECRET", "synthetic fixture")
     monkeypatch.setattr(
         fidelis_adapter,
@@ -214,9 +211,28 @@ def test_rejects_unpinned_source_and_nonlocal_model(tmp_path, runtime):
         fidelis_adapter.create(state, {**runtime, "ollama_url": "http://example.invalid:11434"})
     assert list(state.iterdir()) == []
 
-    (Path(runtime["source"]) / "fidelis" / "server.py").write_text("# source changed\n")
+    initializer = Path(runtime["source"]) / "fidelis" / "__init__.py"
+    initializer.write_text("open('candidate-was-imported', 'w').close()\n")
     with pytest.raises(RuntimeError, match="source digest differs"):
         fidelis_adapter.create(state, runtime)
+    assert not (state / "candidate-was-imported").exists()
+
+
+def test_executes_verified_source_with_shadowing_bytecode_present(tmp_path, runtime):
+    initializer = Path(runtime["source"]) / "fidelis" / "__init__.py"
+    source = initializer.read_bytes()
+    initializer.write_text("raise RuntimeError('cached bytecode ran')\n")
+    py_compile.compile(str(initializer), doraise=True,
+                       invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+    initializer.write_bytes(source)
+    state = tmp_path / "case"
+    state.mkdir()
+    adapter = fidelis_adapter.create(state, runtime)
+    try:
+        assert adapter.index((_session("s00001", "the sky is blue"),)).indexed_sessions == 1
+    finally:
+        adapter.close()
+    assert not list(tmp_path.glob("fidelis-eval-source-*"))
 
 
 def test_exact_span_uses_unicode_code_points():

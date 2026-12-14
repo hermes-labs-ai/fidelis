@@ -198,6 +198,36 @@ def test_stages_resume_and_keep_transport_failures_in_denominator(tmp_path, monk
         run._log_rows(path, "abc", list(config["systems"]), [question], "published")
 
 
+def test_checkpoint_recovers_only_an_uncommitted_tail(tmp_path, capsys):
+    question = dataset.load_item(source_row())
+    path = tmp_path / "measurements.jsonl"
+    event = run._json_bytes({
+        "manifest_sha256": "abc",
+        "corpus": "published",
+        "system": "good",
+        "question_id": question.id,
+        "stage": "retrieve",
+        "values": {"answer": "café"},
+    }) + b"\n"
+    tail = b'{"values":{"answer":"caf\xc3'
+    path.write_bytes(event + tail)
+
+    def replay(*, recover=False):
+        return run._log_rows(
+            path, "abc", ["good"], [question], "published", recover_tail=recover
+        )[("published", "good", question.id)]
+
+    assert replay()["answer"] == "café"
+    assert path.read_bytes() == event + tail
+    assert replay(recover=True)["stages"] == ["retrieve"]
+    assert path.read_bytes() == event
+    assert "Discarded incomplete checkpoint" in capsys.readouterr().err
+    path.write_bytes(event + b"{invalid}\n")
+    with pytest.raises(ValueError):
+        replay(recover=True)
+    assert path.read_bytes() == event + b"{invalid}\n"
+
+
 def test_rejects_missing_adapter_at_configuration(monkeypatch):
     monkeypatch.setattr(run, "find_spec", lambda _: None)
     primary = {"adapter": "mem0", "config": {}, "provenance": "partial"}

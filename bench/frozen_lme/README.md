@@ -15,19 +15,23 @@ models in local Ollama. Keep two Fidelis source trees, each consisting of a
 `src/fidelis` package, and use one dedicated Python interpreter with Fidelis
 runtime dependencies for both arms. Generate a configuration with these
 commands. Supply absolute paths to the two `src` directories and interpreter.
+Set each version to the value reported by its Fidelis package.
 
 ```sh
-python - "$candidate_src" "$prior_src" "$fidelis_python" > "$config" <<'PY'
+python - "$candidate_src" "$candidate_version" "$prior_src" "$prior_version" \
+    "$fidelis_python" > "$config" <<'PY'
 import json
 from pathlib import Path
 import sys
 from bench.frozen_lme.baselines import NOMIC_DIGEST
 from bench.frozen_lme.fidelis_adapter import source_tree_sha256
 
+candidate, candidate_version, prior, prior_version, interpreter = sys.argv[1:]
 systems = {}
-for name, source in zip(('candidate', 'prior'), sys.argv[1:3], strict=True):
+for name, source, version in (('candidate', candidate, candidate_version),
+                              ('prior', prior, prior_version)):
     systems[name] = {'adapter': 'fidelis', 'provenance': 'partial', 'config': {
-        'python': sys.argv[3], 'source': source, 'version': '0.3.0rc1',
+        'python': interpreter, 'source': source, 'version': version,
         'source_sha256': source_tree_sha256(Path(source) / 'fidelis'),
         'model_digest': NOMIC_DIGEST,
     }}
@@ -44,7 +48,11 @@ done
 
 Freeze verifies the reader and judge identities and exercises each configured
 memory arm on a synthetic session. Reuse the same manifest and output directory
-with `--cohort full`. The summary keeps error rows in the QA denominator and
+with `--cohort full`. Fidelis workers verify a temporary copy of the Python
+source before importing it. If a run stops during a checkpoint write, rerun the
+same command to resume from the last complete entry.
+
+The summary keeps error rows in the QA denominator and
 withholds paired inference if an arm in the comparison family had errors.
 It also reports source-aware retrieval, abstention and timings. The published corpus includes
 same-day timestamp inversions. `--corpus strict-as-of` measures the cutoff

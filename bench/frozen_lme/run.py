@@ -462,13 +462,27 @@ def _merge(row: dict, stage: str, values: dict) -> None:
     row.update({key: value for key, value in values.items() if key != "seconds"})
 
 
-def _log_rows(path: Path, manifest_sha: str, names: list[str], questions, corpus: str) -> dict:
+def _log_rows(
+    path: Path, manifest_sha: str, names: list[str], questions, corpus: str, *,
+    recover_tail: bool = False,
+) -> dict:
     records = {}
     if not path.exists():
         return records
     question_ids = {question.id for question in questions}
-    with path.open() as handle:
-        for line in handle:
+    with path.open("r+b" if recover_tail else "rb") as handle:
+        while True:
+            offset = handle.tell()
+            line = handle.readline()
+            if not line:
+                break
+            if not line.endswith(b"\n"):
+                # The synced newline is the append protocol's commit marker.
+                if recover_tail:
+                    handle.truncate(offset)
+                    os.fsync(handle.fileno())
+                    print(f"Discarded incomplete checkpoint at byte {offset}", file=sys.stderr)
+                break
             event = json.loads(line)
             if event["manifest_sha256"] != manifest_sha:
                 raise ValueError("Run log binds a different frozen manifest")
@@ -545,7 +559,10 @@ def execute(args) -> bool:
     path = args.output / "measurements.jsonl"
     with path.open("a+") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        records = _log_rows(path, manifest["manifest_sha256"], systems, questions, args.corpus)
+        records = _log_rows(
+            path, manifest["manifest_sha256"], systems, questions, args.corpus,
+            recover_tail=args.command == "run",
+        )
         if args.command == "report":
             return _report(args, manifest, questions, records)
         args.scratch.mkdir(parents=True, exist_ok=True)
