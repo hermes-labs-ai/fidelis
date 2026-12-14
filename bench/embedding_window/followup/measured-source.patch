@@ -1,0 +1,135 @@
+diff --git a/src/fidelis/recall_b.py b/src/fidelis/recall_b.py
+index 87ac5ee..cbd6cb2 100644
+--- a/src/fidelis/recall_b.py
++++ b/src/fidelis/recall_b.py
+@@ -417,16 +416,0 @@ def _cosine_rerank(
+-    scored = []
+-    for i, candidate in enumerate(candidates):
+-        if i not in cosines:
+-            continue
+-        lexical = any(span.get("source") == "lexical" for span in candidate.get("matched_spans", []))
+-        if below_floor and not lexical:
+-            continue
+-        rrf = rrf_scores.get(_candidate_key(candidate), 0.0) / rrf_max if rrf_max > 0 else 0.0
+-        cosine = cosines[i]
+-        rank_score = (1.0 - _COSINE_WEIGHT) * rrf + _COSINE_WEIGHT * cosine
+-        item = {**candidate, "score": round(cosine, 4)}
+-        item.pop("score_source", None)
+-        scored.append((rank_score, item))
+-
+-    scored.sort(key=lambda pair: pair[0], reverse=True)
+-    reranked = iter(item for _, item in scored)
+@@ -435,6 +419,17 @@ def _cosine_rerank(
+-        item = (
+-            next(reranked, None) if i in cosines else {"score_source": "admission", **candidate}
+-        )
+-        if item is not None:
+-            ranked.append(item)
+-    return ranked, not ranked, outcome
++        item = dict(candidate)
++        rrf = rrf_scores.get(_candidate_key(item), 0.0) / rrf_max if rrf_max > 0 else 0.0
++        cosine = cosines.get(i)
++        rank_score = (1.0 - _COSINE_WEIGHT) * rrf
++        if cosine is None:
++            item.setdefault("score_source", "admission")
++        else:
++            lexical = any(span.get("source") == "lexical" for span in item.get("matched_spans", []))
++            if below_floor and not lexical:
++                continue
++            rank_score += _COSINE_WEIGHT * cosine
++            item["score"] = round(cosine, 4)
++            item.pop("score_source", None)
++        ranked.append((rank_score, item))
++
++    ranked.sort(key=lambda pair: pair[0], reverse=True)
++    return [item for _, item in ranked], not ranked, outcome
+diff --git a/src/fidelis/recall_hybrid.py b/src/fidelis/recall_hybrid.py
+index 8211cba..6653e0d 100644
+--- a/src/fidelis/recall_hybrid.py
++++ b/src/fidelis/recall_hybrid.py
+@@ -531,6 +531 @@ def _select_results(
+-    ranked: list[dict],
+-    limit: int,
+-    declared_pairs: dict[str, str],
+-    *,
+-    retain_pool: bool,
+-    pinned_admissions: set[str],
++    ranked: list[dict], limit: int, declared_pairs: dict[str, str], *, retain_pool: bool,
+@@ -544 +539 @@ def _select_results(
+-    protected = set(pairs) | set(pairs.values()) | pinned_admissions
++    protected = set(pairs) | set(pairs.values())
+@@ -560,5 +555,2 @@ def _select_results(
+-        if any(_candidate_key(item) in pinned_admissions for item in selected[replacement + 1:]):
+-            selected[replacement] = candidate
+-        else:
+-            selected.pop(replacement)
+-            selected.append(candidate)
++        selected.pop(replacement)
++        selected.append(candidate)
+@@ -582 +574 @@ def _hybrid_stage1(
+-) -> tuple[list[dict], list[float | None], str, dict[str, str]]:
++) -> tuple[list[dict], list[float], str, dict[str, str]]:
+@@ -593 +584,0 @@ def _hybrid_stage1(
+-    Unassessed parents retain their admission slots and have no fused score.
+@@ -719 +710 @@ def _hybrid_stage1(
+-        return pool, [None] * len(pool), method, declared_pairs
++        return pool, [1.0] * len(pool), method, declared_pairs
+@@ -807,2 +798,2 @@ def _hybrid_stage1(
+-    blended = []
+-    for i in scored_slots:
++    blended: list[tuple[int, float]] = []
++    for i in range(len(pool)):
+@@ -810,2 +801,2 @@ def _hybrid_stage1(
+-        score = (1.0 - cosine_weight) * rrf_n + cosine_weight * cosine_scores[i]
+-        blended.append((i, score))
++        cos = cosine_scores.get(i, 0.0)
++        blended.append((i, (1.0 - cosine_weight) * rrf_n + cosine_weight * cos))
+@@ -813,7 +804,3 @@ def _hybrid_stage1(
+-    blended.sort(key=lambda item: item[1], reverse=True)
+-    reranked = iter(blended)
+-    # An unassessed parent keeps its admission position. Only measured
+-    # parents compete for the other positions.
+-    order = [next(reranked) if i in cosine_scores else (i, None) for i in range(len(pool))]
+-    ranked = [pool[i] for i, _ in order]
+-    scores = [score for _, score in order]
++    blended.sort(key=lambda x: x[1], reverse=True)
++    ranked = [pool[i] for i, _ in blended]
++    scores = [s for _, s in blended]
+@@ -835 +822 @@ def _hybrid_stage1(
+-                        zip(ranked, order),
++                        zip(ranked, blended),
+@@ -843 +830 @@ def _hybrid_stage1(
+-                "partial" if partial_rerank else "ok",
++                "ok",
+@@ -1167,8 +1153,0 @@ def recall_hybrid(
+-    pinned_admissions = set()
+-    if any(score is not None for score in scores):
+-        pinned_admissions = {
+-            _candidate_key(candidate)
+-            for candidate, score in zip(ranked, scores)
+-            if score is None
+-        }
+-
+@@ -1178 +1156,0 @@ def recall_hybrid(
+-            pinned_admissions=pinned_admissions,
+@@ -1191 +1169 @@ def recall_hybrid(
+-    top1 = scores[0] if scores else None
++    top1 = scores[0] if scores else 0.0
+@@ -1193 +1171 @@ def recall_hybrid(
+-    confident = top1 is not None and top2 is not None and (top1 - top2) > _GAP_THRESHOLD
++    confident = (top1 - top2) > _GAP_THRESHOLD
+diff --git a/src/fidelis/server.py b/src/fidelis/server.py
+index c6b5f14..dbdc4f5 100644
+--- a/src/fidelis/server.py
++++ b/src/fidelis/server.py
+@@ -498,0 +499 @@ def _boot(cfg: dict) -> object:
++    from mem0.vector_stores.chroma import ChromaDB
+@@ -502,7 +503 @@ def _boot(cfg: dict) -> object:
+-    store = getattr(m, "vector_store", None)
+-    if store is None:
+-        return m
+-
+-    from mem0.vector_stores.chroma import ChromaDB
+-
+-    if isinstance(store, ChromaDB):
++    if isinstance(getattr(m, "vector_store", None), ChromaDB):

@@ -1,0 +1,138 @@
+{
+  "base": {
+    "as_of_starvation": {
+      "as_of": "2021-01-01T00:00:00Z",
+      "dense_rank_of_visible_record": 46,
+      "hybrid_ids": [],
+      "hybrid_method": "hybrid_3_bm25|zero_llm",
+      "requested_limit_1_admitted_older": false,
+      "requested_limit_1_dense_cap": 44,
+      "requested_limit_1_ids": [],
+      "requested_limit_2_admitted_older": true,
+      "requested_limit_2_dense_cap": 48,
+      "requested_limit_2_ids": [
+        "older-evidence"
+      ]
+    },
+    "dependencies": {
+      "bm25s": "0.3.5",
+      "chromadb": "1.5.9",
+      "mem0ai": "2.0.14",
+      "ollama": "0.6.2"
+    },
+    "digest": "0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f",
+    "loopback_model": {
+      "dimensions": 768,
+      "long_chars": [
+        150085,
+        150084
+      ],
+      "prompt_eval_count": {
+        "long_a": 2048,
+        "long_b": 2048,
+        "short_a": 18,
+        "short_b": 16
+      },
+      "query_cosine": {
+        "long_a": 0.255244,
+        "long_b": 0.255244,
+        "short_a": 0.672454,
+        "short_b": 0.384887
+      },
+      "strict": {
+        "long_a": {
+          "error": "the input length exceeds the context length",
+          "status": 400
+        },
+        "long_b": {
+          "error": "the input length exceeds the context length",
+          "status": 400
+        }
+      },
+      "vectors_identical_long": true,
+      "vectors_identical_short": false
+    },
+    "mode": "base",
+    "model": "nomic-embed-text",
+    "ollama": "0.40.22",
+    "revision": "af3c2fe5a068ed3635f68539fe1629c954146f83",
+    "source_sha256": "132a6f885a692be485beb0f9a7ec5959c9c480832844c7efd238e2fcef2b83eb",
+    "store_and_retrieval": {
+      "actual_store_model_events": [
+        {
+          "chars": 150085,
+          "memory_action": null,
+          "ms": 96.72
+        },
+        {
+          "chars": 13,
+          "memory_action": "search",
+          "ms": 9.21
+        },
+        {
+          "chars": 150084,
+          "memory_action": null,
+          "ms": 97.07
+        }
+      ],
+      "deep_finds_long": true,
+      "default_finds_long": false,
+      "default_finds_short_control": false,
+      "default_result_count": 5,
+      "dense_admits_long_at_hybrid_cap_20": false,
+      "dense_rank": {
+        "long_a": 26,
+        "long_b": 27,
+        "short_a": 25
+      },
+      "hybrid_finds_long_at_limit_40": false,
+      "hybrid_method": "hybrid_3_bm25|zero_llm",
+      "hybrid_result_count": 20,
+      "id_round_trip_chars": 150085,
+      "id_round_trip_exact": true,
+      "long_query_chars": [
+        21220,
+        21219
+      ],
+      "long_query_model_events": [
+        {
+          "chars": 21220,
+          "memory_action": "search",
+          "ms": 91.48
+        },
+        {
+          "chars": 21219,
+          "memory_action": "search",
+          "ms": 128.22
+        }
+      ],
+      "long_query_rankings_identical": true,
+      "stored_vector_rows_for_two_records": 2,
+      "stored_vectors_identical": true
+    }
+  },
+  "release": {
+    "actual_store_model_events_first_record": [
+      {
+        "chars": 150085,
+        "memory_action": null,
+        "ms": 127.9
+      }
+    ],
+    "dependencies": {
+      "bm25s": "0.3.5",
+      "chromadb": "1.5.9",
+      "mem0ai": "2.0.14",
+      "ollama": "0.6.2"
+    },
+    "digest": "0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f",
+    "direct_payload_round_trip_exact": true,
+    "mode": "release",
+    "model": "nomic-embed-text",
+    "ollama": "0.40.22",
+    "revision": "df44890c548c113d158d1daf46425fc32af77cf3",
+    "source_sha256": "222d39288d79d4824183985a7d2a0f3af0e4c0ed88af7ef8e6581ca4ba708cb1",
+    "stored_vector_rows_for_two_records": 2,
+    "stored_vectors_identical": true
+  }
+}
