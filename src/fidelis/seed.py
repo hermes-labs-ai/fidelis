@@ -332,6 +332,15 @@ class _WriteHeld(ValueError):
         self.response = response
 
 
+def _held_outcome(result: object) -> dict | None:
+    if isinstance(result, dict):
+        if result.get("status") in ("partial", "unknown"):
+            return result
+        if result.get("reason") == "write_outcome_unknown":
+            return {**result, "status": "unknown"}
+    return None
+
+
 def _write(base_url: str, text: str, *, use_add: bool, destination: str) -> tuple[str, list[str], str | None]:
     """Count only explicit storage acknowledgements. A queue ID is not a fact."""
     route = "add" if use_add else "store"
@@ -351,8 +360,9 @@ def _write(base_url: str, text: str, *, use_add: bool, destination: str) -> tupl
                     result = json.load(exc)
             except (OSError, HTTPException, ValueError):
                 pass
-        if isinstance(result, dict) and result.get("status") in ("partial", "unknown"):
-            raise _WriteHeld(result) from exc
+        held = _held_outcome(result)
+        if held is not None:
+            raise _WriteHeld(held) from exc
         refused = isinstance(result, dict) and (
             result.get("status") == "rejected"
             or (exc.code == 503 and result.get("error") in
@@ -365,15 +375,16 @@ def _write(base_url: str, text: str, *, use_add: bool, destination: str) -> tupl
         if isinstance(exc.reason, (ConnectionRefusedError, socket.gaierror)):
             raise
         raise _WriteHeld({"status": "unknown", "reason": type(exc.reason).__name__}) from exc
-    except ConnectionRefusedError:
+    except (ConnectionRefusedError, socket.gaierror):
         raise
     except (OSError, HTTPException, ValueError) as exc:
         raise _WriteHeld({"status": "unknown", "reason": type(exc).__name__}) from exc
     if not isinstance(result, dict):
         raise _WriteHeld({"status": "unknown", "reason": "invalid_write_acknowledgement"})
+    held = _held_outcome(result)
+    if held is not None:
+        raise _WriteHeld(held)
     status = result.get("status")
-    if status in ("partial", "unknown"):
-        raise _WriteHeld(result)
     record_id = result.get("id")
     if status == "stored" and use_add:
         memories = result.get("memories")

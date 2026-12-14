@@ -519,3 +519,15 @@ def test_uncertain_transport_and_malformed_reply_are_held(batch, reply, reason, 
     assert hold["accepted_ids"] == [] and hold["unverified_ids"] == reported_ids
     assert seed.seed([file], url, use_add=True, force=True)["errors"] == 1
     assert sent == ["First item"]
+
+
+def test_legacy_unknown_reason_is_held_even_when_labelled_rejected(batch):
+    file, replies, sent = batch
+    url = "http://127.0.0.1:1"
+    legacy = b'{"status":"rejected","reason":"write_outcome_unknown"}'
+    replies.append(HTTPError(url, 503, "unavailable", {}, io.BytesIO(legacy)))
+    assert seed.seed([file], url, use_add=True)["errors"] == 1
+    hold, = seed._load_write_holds().values()
+    assert hold["status"] == "unknown" and hold["reason"] == "write_outcome_unknown"
+    assert seed.seed([file], url, use_add=True, force=True)["errors"] == 1
+    assert sent == ["First item"]
