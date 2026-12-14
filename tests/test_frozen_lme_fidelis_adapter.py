@@ -78,7 +78,7 @@ def runtime(tmp_path, monkeypatch):
                     nonlocal queued
                     data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                     if self.path == "/store":
-                        assert set(data) == {"text"}
+                        assert set(data) in ({"text"}, {"text", "source"})
                         text = data["text"]
                         if text == "user: reject":
                             status, response = 422, {"status": "rejected"}
@@ -89,11 +89,21 @@ def runtime(tmp_path, monkeypatch):
                             status, response = 202, {"status": "queued", "queued_total": queued}
                         else:
                             record_id = f"record-{len(records)}"
-                            records.append({"id": record_id, "text": text})
+                            record = {"id": record_id, "text": text}
+                            if "source" in data and text != "user: source ignored":
+                                record["source"] = data["source"]
+                            records.append(record)
                             status, response = 200, {
                                 "status": "stored", "id": record_id,
                                 "extracted": [text], "queued_total": queued,
                             }
+                    elif self.path == "/get":
+                        assert set(data) == {"id"}
+                        record = next(item for item in records if item["id"] == data["id"])
+                        if record["text"] == "user: no lookup":
+                            status, response = 404, {"error": "not found"}
+                        else:
+                            status, response = 200, record
                     else:
                         assert self.path == "/query"
                         assert set(data) == {"text", "limit"}
@@ -152,6 +162,56 @@ def _session(source_id, content, date="2023-01-02T03:04"):
     return Session(source_id, date, (Turn("user", content),))
 
 
+def test_declared_source_requires_verified_record_id_and_preserves_distinct_origins(tmp_path, runtime):
+    state = tmp_path / "case"
+    state.mkdir()
+    adapter = fidelis_adapter.create(
+        state, {**runtime, "source_mode": fidelis_adapter.DECLARED_SESSION_SOURCE}
+    )
+    try:
+        report = adapter.index((_session("s1", "same café"), _session("s2", "same café")))
+        assert report.infrastructure_error is None
+        assert report.indexed_sessions == 2
+        assert report.details["verified_source_records"] == 2
+        assert report.details["shared_texts_across_verified_sources"] == 1
+        assert report.details["source_readback_seconds"] > 0
+        assert adapter.search("generation check", "2024-02-29T03:04", 5) == [
+            Hit("user: same café", ("s1",), "2023-01-02T03:04"),
+            Hit("user: same café", ("s2",), "2023-01-02T03:04"),
+        ]
+        assert adapter.query_diagnostics["verified_source_records_by_rank"] == [
+            {"id": "record-0", "source_id": "s1"},
+            {"id": "record-1", "source_id": "s2"},
+        ]
+        with pytest.raises(RuntimeError, match="hit without its verified source record ID"):
+            adapter.search("old response", "2024-02-29T03:04", 5)
+    finally:
+        adapter.close()
+
+
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    (
+        ("source ignored", "did not preserve the declared source"),
+        ("no lookup", "could not read back the declared source: Fidelis returned HTTP 404"),
+    ),
+)
+def test_declared_source_fails_closed_on_unsupported_runtimes(tmp_path, runtime, content, reason):
+    state = tmp_path / "case"
+    state.mkdir()
+    adapter = fidelis_adapter.create(
+        state, {**runtime, "source_mode": fidelis_adapter.DECLARED_SESSION_SOURCE}
+    )
+    try:
+        report = adapter.index((_session("s1", content),))
+        assert report.indexed_sessions == 0
+        assert report.details["verified_source_records"] == 0
+        assert report.details["source_readback_seconds"] > 0
+        assert reason in report.infrastructure_error
+    finally:
+        adapter.close()
+
+
 def test_native_routes_account_for_every_write_and_preserve_provenance(tmp_path, runtime):
     state = tmp_path / "case"
     state.mkdir()
@@ -168,6 +228,7 @@ def test_native_routes_account_for_every_write_and_preserve_provenance(tmp_path,
         assert report.indexed_sessions == 2
         assert report.details["max_observed_corpus_queue_backlog"] == 1
         assert report.details["writes_confirmed"] == 2
+        assert "verified_source_records" not in report.details
         assert report.rejected_sessions == ("s2", "s3")
         assert report.details["ingestion_failures"] == {"http_422": 1, "queued": 1}
         assert report.infrastructure_error == "1 write(s) queued without confirmation"

@@ -6,10 +6,13 @@ import json
 from pathlib import Path
 
 from .baselines import NOMIC_DIGEST, OLLAMA_URL
-from .fidelis_adapter import source_tree_sha256
+from .fidelis_adapter import DECLARED_SESSION_SOURCE, source_tree_sha256
 
 
-PROFILES = ("matched-raw", "whole-session", "matched-span-sensitivity", "native-extraction")
+PROFILES = (
+    "matched-raw", "whole-session", "matched-span-sensitivity",
+    "matched-source-sensitivity", "native-extraction",
+)
 GPT_OSS_DIGEST = "17052f91a42e97930aa6e28a6c6c06a983e6a58dbb00434885a0cf5313e376f7"
 
 
@@ -103,6 +106,20 @@ def _configuration(args) -> dict:
         systems[primary] = _fidelis(
             args, args.candidate_source, packing="matched-spans", version=args.fidelis_version
         )
+    elif args.profile == "matched-source-sensitivity":
+        primary = "fidelis-chunks-source"
+        comparators = ["fidelis-chunks"]
+        control = _fidelis(
+            args, args.candidate_source, ingest="session-chunks", version=args.fidelis_version
+        )
+        systems = {
+            "fidelis-chunks": control,
+            primary: _system(
+                "fidelis",
+                {**control["config"], "source_mode": DECLARED_SESSION_SOURCE},
+                "complete",
+            ),
+        }
     elif args.profile == "native-extraction":
         alternatives = _alternative_systems(args, native=True)
         comparators = list(alternatives)

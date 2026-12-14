@@ -22,12 +22,14 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import threading
+from time import perf_counter
 from urllib.parse import urlsplit
 
 from .baselines import session_chunks, session_hit
 from .contracts import Hit, IndexReport, Session
 
 
+DECLARED_SESSION_SOURCE = "declared-session"
 _BOOTSTRAP = """
 import sys
 sys.path.insert(0, sys.argv[1])
@@ -171,9 +173,13 @@ def _serve(config_path: str, listener_fd: str, ready_fd: str) -> None:
                     memory.add = no_generation
                     return memory
 
+            routes = {"/store", "/query"}
+            if options.get("source_mode") == DECLARED_SESSION_SOURCE:
+                routes.add("/get")
+
             class Handler(server.make_handler(RetrievalMemory(cfg), cfg)):
                 def do_POST(self):
-                    if self.path in {"/store", "/query"}:
+                    if self.path in routes:
                         super().do_POST()
                     else:
                         self.send_error(404)
@@ -238,6 +244,13 @@ class FidelisAdapter:
         self._packing_mode = config.get("packing_mode", "canonical")
         if self._packing_mode not in {"canonical", "matched-spans"}:
             raise ValueError("unsupported Fidelis packing_mode")
+        source_mode = config.get("source_mode", "text-only")
+        if source_mode not in {"text-only", DECLARED_SESSION_SOURCE}:
+            raise ValueError("unsupported Fidelis source_mode")
+        self._declare_source = source_mode == DECLARED_SESSION_SOURCE
+        if self._declare_source:
+            self._config["source_mode"] = source_mode
+        self._source_readback_seconds = 0.0
         self._interpreter = interpreter
         self._model = _verified_model(
             self._config["ollama_url"], config["model_digest"], self._config["embed_model"]
@@ -248,7 +261,7 @@ class FidelisAdapter:
         self._by_id: dict[str, tuple[str, tuple[str, str]]] = {}
         self._by_text: dict[str, list[tuple[str, str]]] = defaultdict(list)
         self._indexed = False
-        self.query_diagnostics: dict[str, int] = {}
+        self.query_diagnostics: dict = {}
         self._runtime = self._start(config.get("runtime_identity"))
 
     def _start(self, expected_runtime: dict | None) -> dict:
@@ -316,6 +329,8 @@ class FidelisAdapter:
     def _post(self, route: str, payload: dict) -> dict:
         if self._process is None or self._process.poll() is not None:
             raise _ProcessUnavailable("the disposable Fidelis process is unavailable")
+        if route == "/get":
+            return _request(self._url + route, payload)
         url = self._config["ollama_url"]
         _verified_model(url, self._model["digest"], self._model["name"])
         result = _request(self._url + route, payload)
@@ -379,13 +394,40 @@ class FidelisAdapter:
                 "sessions_unattempted": len(sessions) - sessions_started,
                 "max_observed_corpus_queue_backlog": maximum_backlog,
                 "ingestion_failures": dict(reasons),
+                **self._source_index_details(written),
             },
             infrastructure_error,
         )
 
-    def _write_hit(self, hit: Hit, session: Session) -> tuple[str | None, int]:
+    def _source_index_details(self, written: int) -> dict:
+        if not self._declare_source:
+            return {}
+        return {
+            "verified_source_records": written,
+            "shared_texts_across_verified_sources": sum(
+                len({source_id for source_id, _ in sources}) > 1
+                for sources in self._by_text.values()
+            ),
+            "source_readback_seconds": self._source_readback_seconds,
+        }
+
+    def _verify_source_record(self, record_id: str, text: str, source: str) -> None:
+        started = perf_counter()
         try:
-            response = self._post("/store", {"text": hit.text})
+            record = self._post("/get", {"id": record_id})
+        except _ResponseError as exc:
+            raise RuntimeError(f"Fidelis could not read back the declared source: {exc}") from exc
+        finally:
+            self._source_readback_seconds += perf_counter() - started
+        if (record.get("id"), record.get("text"), record.get("source")) != (record_id, text, source):
+            raise RuntimeError("Fidelis did not preserve the declared source, record ID and text")
+
+    def _write_hit(self, hit: Hit, session: Session) -> tuple[str | None, int]:
+        payload = {"text": hit.text}
+        if self._declare_source:
+            payload["source"] = f"longmemeval-session:{session.source_id}"
+        try:
+            response = self._post("/store", payload)
         except _ResponseError as exc:
             if exc.status in {400, 413, 422}:
                 return f"http_{exc.status}", 0
@@ -402,6 +444,8 @@ class FidelisAdapter:
             and not response.get("degraded")
             and record_id not in self._by_id
         ):
+            if self._declare_source:
+                self._verify_source_record(record_id, hit.text, payload["source"])
             source = (session.source_id, session.date)
             self._by_id[record_id] = (hit.text, source)
             self._by_text[hit.text].append(source)
@@ -419,6 +463,7 @@ class FidelisAdapter:
         if response.get("degraded") or not isinstance(response.get("memories"), list):
             raise RuntimeError("Fidelis query returned degraded or invalid results")
         hits = []
+        verified_records = []
         span_hits = 0
         for memory in response["memories"]:
             text = memory["text"]
@@ -434,7 +479,11 @@ class FidelisAdapter:
                 original_text, source = confirmed
                 if text != original_text:
                     raise RuntimeError("Fidelis changed the canonical text of a returned record")
+                if self._declare_source:
+                    verified_records.append({"id": record_id, "source_id": source[0]})
             else:
+                if self._declare_source:
+                    raise RuntimeError("Fidelis returned a hit without its verified source record ID")
                 # Stable 0.2.0 returns only text. Never award multiple session
                 # IDs to one hit when identical text cannot identify its source.
                 if not matches:
@@ -447,6 +496,8 @@ class FidelisAdapter:
             "hits_with_verified_spans": span_hits,
             "hits_without_source_attribution": sum(not hit.source_ids for hit in hits),
         }
+        if self._declare_source:
+            self.query_diagnostics["verified_source_records_by_rank"] = verified_records
         return hits
 
     def close(self) -> None:
