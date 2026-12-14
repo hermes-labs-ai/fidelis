@@ -336,7 +336,9 @@ def test_concurrent_exact_duplicates_use_one_slot(tmp_path):
     assert len(memory.vector_store.rows) == 1
 
 
-def test_pending_dedup_dead_sources_and_stable_verbatim_transfer(tmp_path):
+@pytest.mark.parametrize("queue_name", ["queue", "dead"])
+def test_pending_dedup_dead_sources_and_stable_verbatim_transfer(tmp_path, monkeypatch, queue_name):
+    monkeypatch.setenv("FIDELIS_QUEUE_DIR", str(tmp_path / queue_name))
     memory = memory_for(tmp_path)
     memory.embedding_model.fail = True
     first = degrade.safe_add(memory, "Synthetic pending one", "agent", kind="store")
@@ -344,7 +346,7 @@ def test_pending_dedup_dead_sources_and_stable_verbatim_transfer(tmp_path):
     assert first["status"] == "queued" and repeated["id"] == first["id"]
     second = degrade.safe_add(memory, "Synthetic pending two", "other", kind="store")
     assert second["status"] == "queued"
-    path = next(p for p in (tmp_path / "queue").glob("*.json") if json.loads(p.read_text())["id"] == second["id"])
+    path = next(p for p in degrade._queue_dir().glob("*.json") if json.loads(p.read_text())["id"] == second["id"])
     degrade._move_to_dead(path)
     assert degrade.safe_add(memory, "Synthetic refused", "agent", kind="store")["status"] == "rejected"
     memory.embedding_model.fail = False
@@ -1468,13 +1470,15 @@ def test_source_finalization_failure_prevents_native_mutation(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("operation", ["UPDATE", "DELETE"])
-@pytest.mark.parametrize("relative_queue", [False, True])
+@pytest.mark.parametrize("queue_layout", ["absolute", "relative", "named-dead"])
 def test_mutation_during_replay_preserves_current_journal_and_skips_settled_path(
-    tmp_path, monkeypatch, operation, relative_queue,
+    tmp_path, monkeypatch, operation, queue_layout,
 ):
-    if relative_queue:
+    if queue_layout == "relative":
         monkeypatch.chdir(tmp_path)
         monkeypatch.setenv("FIDELIS_QUEUE_DIR", "queue")
+    elif queue_layout == "named-dead":
+        monkeypatch.setenv("FIDELIS_QUEUE_DIR", str(tmp_path / "dead"))
     memory = memory_for(tmp_path, 5)
     degrade.configure_temporal(tmp_path / "store")
     target, old_path = interrupted_source(memory, "store", monkeypatch)

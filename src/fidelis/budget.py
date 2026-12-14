@@ -47,9 +47,9 @@ class UnavailableBudget:
         raise BudgetHeld("managed write admission is unavailable")
 
 
-def _pending_match(matches):
+def _pending_match(matches, dead):
     live = [rec for path, rec in matches
-            if path.parent.name != "dead" and rec.get("status") != "partial"]
+            if path.parent != dead and rec.get("status") != "partial"]
     if live:
         return live[0]["id"]
     if matches:
@@ -199,6 +199,7 @@ class StoreBudget:
             raise ValueError("max_records must be a positive integer")
         self.root = Path(store_path).expanduser().resolve()
         self.queue = Path(queue_dir).expanduser().resolve()
+        self.dead = self.queue / "dead"
         self.limit = max_records
         self._check_queue_layout()
         # A whole-store backup carries this identity to its restored path.
@@ -236,20 +237,18 @@ class StoreBudget:
             yield
 
     def _check_queue_layout(self) -> None:
-        dead = self.queue / "dead"
-        if dead.is_symlink():
+        if self.dead.is_symlink():
             raise BudgetHeld("dead-letter directory must be owned by the queue")
-        for path in (self.queue, dead):
+        for path in (self.queue, self.dead):
             if (path == self.root or (path / ".fidelis-store-id").exists()
                     or (path / "chroma.sqlite3").exists()):
                 raise BudgetHeld("use a FIDELIS_QUEUE_DIR separate from the store directory")
 
     def sources(self) -> list[tuple[Path, dict]]:
         self._check_queue_layout()
-        dead = self.queue / "dead"
         try:
             try:
-                dead_paths = list(dead.iterdir())
+                dead_paths = list(self.dead.iterdir())
             except FileNotFoundError:
                 dead_paths = []
             paths = chain(self.queue.iterdir(), dead_paths)
@@ -329,7 +328,7 @@ class StoreBudget:
                        if semantic == _source_semantics(old)
                        and old.get("_budget_owner") == self.owner
                        and (not (correction or record_id is not None) or old["id"] == rec["id"])]
-            pending = _pending_match(matches)
+            pending = _pending_match(matches, self.dead)
             if pending is not None:
                 _sync_directory(self.queue)
                 return pending
@@ -352,11 +351,11 @@ class StoreBudget:
         if record_id is None and store is not None:
             try:
                 matches = [(path, rec) for path, rec in matches
-                           if not (path.parent.name == "dead" and _unapplied_store(rec)
+                           if not (path.parent == self.dead and _unapplied_store(rec)
                                    and _get(store, rec["id"]) is None)]
             except Exception as exc:
                 raise BudgetHeld("retained source readback is unavailable") from exc
-        pending = _pending_match(matches)
+        pending = _pending_match(matches, self.dead)
         if pending is not None:
             _sync_directory(self.queue)
         return pending
@@ -420,17 +419,16 @@ class StoreBudget:
 
     def retire(self, path):
         """Move a retained source to inspection without replacing a dead letter."""
-        dead = self.queue / "dead"
-        if dead.is_symlink():
+        if self.dead.is_symlink():
             raise BudgetHeld("dead-letter directory must be owned by the queue")
-        dead.mkdir(exist_ok=True)
-        target = dead / path.name
+        self.dead.mkdir(exist_ok=True)
+        target = self.dead / path.name
         try:
             os.link(path, target)
         except FileExistsError:
             if target.read_bytes() != path.read_bytes():
                 raise BudgetHeld("terminal destination requires inspection")
-        _sync_directory(dead)
+        _sync_directory(self.dead)
         path.unlink()
         _sync_directory(path.parent)
 
@@ -447,7 +445,7 @@ class StoreBudget:
 
     def settle_before_mutation(self, store, record_id, current):
         for path, rec in self.sources():
-            if (not rec or path == current or path.parent.name == "dead"
+            if (not rec or path == current or path.parent == self.dead
                     or rec.get("_budget_owner") not in {None, self.owner}):
                 continue
             if rec.get("status") == "partial":
@@ -474,7 +472,7 @@ class StoreBudget:
             _, rec = matches[0]
             if not rec:
                 raise BudgetUnavailable("the selected source is malformed")
-            if (path.parent != self.queue / "dead" or rec.get("_budget_owner") != self.owner
+            if (path.parent != self.dead or rec.get("_budget_owner") != self.owner
                     or not _unapplied_store(rec) or _get(store, rec["id"]) is not None):
                 raise RetainedSource(matches)
             os.link(path, self.queue / path.name)  # Never replace an active source.
