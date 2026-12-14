@@ -17,15 +17,21 @@ for the stdio entry point.
 
 from __future__ import annotations
 
+import errno
+import json
+import os
 import socket
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
+
+from fidelis.store_lease import StoreBusyError, store_lease
 
 SRC = str(Path(__file__).resolve().parents[1] / "src")
 
@@ -146,6 +152,141 @@ def test_server_post_endpoint_returns_503_without_ollama(tmp_path: Path):
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait(timeout=5)
+
+
+@contextmanager
+def _server_process(command, env):
+    with subprocess.Popen(
+        command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, text=True,
+    ) as proc:
+        try:
+            yield proc
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX store lease")
+def test_one_writable_server_per_resolved_store(tmp_path):
+    store = tmp_path / "primary store"
+    store.mkdir()
+    alias = tmp_path / "primary-alias"
+    alias.symlink_to(store, target_is_directory=True)
+    sibling_dir = tmp_path / "independent store"
+
+    def runtime(label, path, port):
+        config = tmp_path / f"{label}.json"
+        config.write_text(json.dumps({
+            "store_path": str(path), "port": port, "user_id": label,
+            "ollama_url": "http://127.0.0.1:1",
+        }))
+        command = [sys.executable, "-B", "-m", "fidelis.server", "--config", str(config)]
+        env = {"PYTHONPATH": SRC, "FIDELIS_QUEUE_DIR": str(tmp_path / f"{label}-queue")}
+        return command, env
+
+    first_port = _free_port()
+    first = runtime("primary", store, first_port)
+    with _server_process(*first) as running:
+        assert _wait_health(first_port, timeout_s=10)[0] == 200
+        blocked_port = _free_port()
+        duplicate = runtime("duplicate", alias, blocked_port)
+        rejected = subprocess.run(
+            duplicate[0], env=duplicate[1], capture_output=True, text=True, timeout=10,
+        )
+        assert rejected.returncode == 1
+        assert f"Fidelis store is in use: {store.resolve()}" in rejected.stderr
+        assert "Connect clients to the running server" in rejected.stderr
+        assert "COGITO_STORE_PATH" in rejected.stderr
+
+        # A distinct server can bind the same port that the contender
+        # attempted. Additional clients still reach the first server.
+        with _server_process(*runtime("sibling", sibling_dir, blocked_port)):
+            assert _wait_health(blocked_port, timeout_s=10)[0] == 200
+            assert _wait_health(first_port, timeout_s=10)[0] == 200
+
+        running.terminate()
+        output, _ = running.communicate(timeout=5)
+        assert running.returncode == 0
+        assert "Stopped cleanly" in output
+
+    with _server_process(*runtime("replacement", alias, first_port)) as replacement:
+        assert _wait_health(first_port, timeout_s=10)[0] == 200
+        replacement.kill()
+        replacement.wait(timeout=5)
+    with store_lease(store, exclusive=True):
+        assert list(store.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX store lease")
+def test_failed_bind_releases_lease_in_same_process(tmp_path, monkeypatch):
+    from fidelis import server
+
+    store = tmp_path / "bind-failure-store"
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        monkeypatch.setattr(
+            server, "load",
+            lambda _: {"store_path": str(store), "port": port, "user_id": "test"},
+        )
+        monkeypatch.setattr(sys, "argv", ["fidelis-server"])
+        with pytest.raises(OSError) as exc:
+            server.main()
+        assert exc.value.errno == errno.EADDRINUSE
+        with store_lease(store, exclusive=True):
+            assert list(store.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX store lease")
+def test_attempted_native_boot_keeps_lease_until_process_exit(tmp_path):
+    port = _free_port()
+    store = tmp_path / "teardown-store"
+    config = tmp_path / "server.json"
+    marker = tmp_path / "serve-returned"
+    config.write_text(json.dumps({"port": port, "store_path": str(store)}))
+    script = """
+import os
+import sys
+from pathlib import Path
+from fidelis import server
+
+def fail_boot(_cfg):
+    raise ConnectionError("synthetic partial Chroma boot")
+
+server._boot = fail_boot
+server.main()
+Path(os.environ["FIDELIS_TEST_TEARDOWN_MARKER"]).touch()
+sys.stdin.read(1)
+"""
+    env = {
+        "PYTHONPATH": SRC,
+        "FIDELIS_QUEUE_DIR": str(tmp_path / "queue"),
+        "FIDELIS_TEST_TEARDOWN_MARKER": str(marker),
+    }
+    command = [sys.executable, "-B", "-c", script, "--config", str(config)]
+    with _server_process(command, env) as proc:
+        assert _wait_health(port, timeout_s=10)[0] == 200
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{port}/query", data=b'{"text":"probe"}', method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as error:
+            urllib.request.urlopen(request, timeout=5)
+        assert error.value.code == 503
+        error.value.close()
+        proc.terminate()
+        deadline = time.monotonic() + 5
+        while not marker.exists() and proc.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.025)
+        assert marker.exists() and proc.poll() is None
+        with pytest.raises(StoreBusyError), store_lease(store, exclusive=True):
+            pass
+        proc.communicate(input="x", timeout=5)
+        assert proc.returncode == 0
+    with store_lease(store, exclusive=True):
+        pass
 
 
 if __name__ == "__main__":

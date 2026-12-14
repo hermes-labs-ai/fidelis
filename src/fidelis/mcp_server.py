@@ -28,7 +28,9 @@ from fidelis.evidence_status import (
     build_evidence_envelope,
     compact_json,
     evidence_status_enabled,
+    exact_text_spans,
 )
+from fidelis.inquiry import evidence_roles
 from fidelis.relation_envelope import (
     DECLARATIONS_FIELD,
     EXTRACTOR_VERSION as RELATION_EXTRACTOR_VERSION,
@@ -278,6 +280,11 @@ _STORE_METADATA_SCHEMA = {
     "properties": {
         "relation_declarations_v2": {
             "type": "array",
+            "description": (
+                "Links to other records declared by the caller or source. "
+                "Quote support_text exactly from the new memory. "
+                "These links do not verify the claims."
+            ),
             "maxItems": 16,
             "items": {
                 "type": "object",
@@ -397,17 +404,13 @@ def _build_tools_v2() -> list[dict]:
         {
             "name": "fidelis_recall",
             "description": (
-                "Search stored memories for `query`. Call before "
-                "answering questions about prior work, decisions, or past "
-                'conversations. Default mode="fast" (vector search, '
-                '~0.1s); use mode="thorough" only when a fast result '
-                "looks wrong or stakes are high (~3s, hybrid search). "
-                "By default current facts list first; historical mode keeps "
-                "relevance order. Non-current hits and unavailable temporal "
-                "indexes are marked. Every hit shows its id and recorded "
-                "date. Fix a stale hit with fidelis_correct; see its "
-                "history with fidelis_get. Do not use this to store a "
-                "new fact -- use fidelis_store instead."
+                "Search prior work, decisions or conversations by topic. "
+                "Start with fast vector search. Use thorough hybrid search "
+                "to check doubtful or high-stakes results. Current facts "
+                "come first unless historical=true. Check status and "
+                "temporal warnings. Use fidelis_get for full text and "
+                "history by id. Do not use for writes. Use fidelis_correct "
+                "for corrections or fidelis_store for a new fact."
             ),
             "inputSchema": {
                 "type": "object",
@@ -513,14 +516,11 @@ def _build_tools_v2() -> list[dict]:
         {
             "name": "fidelis_get",
             "description": (
-                "Fetch exactly one memory by id, verbatim, with its "
-                "correction chain in both directions: what it replaced "
-                "(oldest last) and what replaced it (newest last). Use "
-                'this to resolve a "SUPERSEDED by <id>" marker from '
-                "fidelis_recall, or to confirm an id before passing it to "
-                "fidelis_correct. An unknown id is an error. Do not use "
-                "this to find a memory by topic -- use fidelis_recall "
-                "instead."
+                "Fetch one memory by id. Returns its verbatim text and "
+                "correction chain in both directions (predecessors oldest "
+                "last, successors newest last). Check a superseded record "
+                "or confirm the target before making a correction. "
+                "Unknown ids return an error. Do not use for topic search."
             ),
             "inputSchema": {
                 "type": "object",
@@ -1005,6 +1005,37 @@ def _tool_inquire(arguments: dict) -> dict | str:
     return res
 
 
+def _clip_inquiry_record(record: dict) -> None:
+    text = str(record["text"])
+    encoded = text.encode("utf-8")
+    spans = [
+        span for span in exact_text_spans(record, text)
+        if len(span["text"]) < len(text)
+    ]
+    if spans:
+        # Retrieval supplies the best-scoring span first.
+        span = spans[0]
+        shown, start = span["text"], span["start"]
+        visible_roles = set(evidence_roles({"text": shown}))
+    else:
+        shown = encoded[:len(encoded) // 2].decode("utf-8", errors="ignore")
+        start = record.get("raw_text_span", {}).get("start", 0)
+        visible_roles = set()
+    record["text"] = shown
+    record["raw_text_span"] = {"start": start, "end": start + len(shown)}
+    record["text_complete"] = False
+    record.setdefault("text_bytes", len(encoded))
+    record["truncated_for_mcp"] = True
+    record.pop("matched_spans", None)
+    record["evidence_roles"] = [
+        role for role in record.get("evidence_roles", []) if role in visible_roles
+    ]
+    for receipt in record.get("underlying_records", []):
+        receipt["evidence_roles"] = [
+            role for role in receipt.get("evidence_roles", []) if role in visible_roles
+        ]
+
+
 def _bound_inquiry_mcp_result(
     result: dict,
     *,
@@ -1032,6 +1063,8 @@ def _bound_inquiry_mcp_result(
     records = bounded.get("records")
     if not isinstance(records, list):
         records = []
+    original_covered = bounded.get("covered_roles", [])
+    original_missing = bounded.get("missing_roles", [])
     while size() > max_bytes:
         candidates = [
             record
@@ -1044,14 +1077,40 @@ def _bound_inquiry_mcp_result(
             candidates,
             key=lambda record: len(str(record["text"]).encode("utf-8")),
         )
-        raw = str(largest["text"])
-        raw_bytes = raw.encode("utf-8")
-        keep = max(0, len(raw_bytes) // 2)
-        largest["text"] = raw_bytes[:keep].decode("utf-8", errors="ignore")
-        largest["text_complete"] = False
-        largest.setdefault("text_bytes", len(raw_bytes))
-        largest["truncated_for_mcp"] = True
+        _clip_inquiry_record(largest)
         bounded["mcp_bounds"]["records_truncated"] = True
+
+        # Recount the packet after reconciling roles and guidance with the visible text.
+        visible_roles = {
+            role for record in records
+            if isinstance(record, dict) and record.get("text")
+            for role in record.get("evidence_roles", [])
+        }
+        bounded["covered_roles"] = [role for role in original_covered if role in visible_roles]
+        bounded["missing_roles"] = list(dict.fromkeys([
+            *original_missing, *(role for role in original_covered if role not in visible_roles),
+        ]))
+        if visible_roles & {"rationale", "trigger"}:
+            visible_roles.add("rationale_or_trigger")
+        required_missing = [
+            role for role in bounded.get("policy", {}).get("required_evidence_roles", [])
+            if role not in visible_roles
+        ]
+        structural = bounded.get("structural_sufficiency", {})
+        structural["sufficient"] = False
+        structural["checks"] = {
+            "required_roles": not required_missing, "full_record_evidence_visible": False,
+        }
+        structural["required_missing"] = required_missing
+        structural["chronology_basis"] = "not_evaluated"
+        bounded["structural_sufficiency"] = structural
+        if bounded.get("disposition") != "abstain":
+            bounded["disposition"] = "partial_evidence" if bounded["covered_roles"] else "abstain"
+        bounded["stop_reason"] = "mcp_presentation_limit"
+        bounded["guidance"] = (
+            "Some record text was omitted from the MCP packet. Use Python, HTTP, or CLI "
+            "output to inspect the full pointer-bound records."
+        )
 
     if size() <= max_bytes:
         return bounded
@@ -1069,11 +1128,11 @@ def _bound_inquiry_mcp_result(
         },
         "records": [],
         "covered_roles": [],
-        "missing_roles": list(result.get("missing_roles", [])),
+        "missing_roles": list(dict.fromkeys([*original_missing, *original_covered])),
         "structural_sufficiency": {
             "sufficient": False,
             "checks": {},
-            "required_missing": list(result.get("missing_roles", [])),
+            "required_missing": list(result.get("policy", {}).get("required_evidence_roles", [])),
             "chronology_basis": "not_evaluated",
         },
         "disposition": "abstain",
@@ -1083,6 +1142,7 @@ def _bound_inquiry_mcp_result(
             "Python, HTTP, or CLI output for the full pointer-bound packet."
         ),
         "runtime": dict(result.get("runtime", {})),
+        "retrieval_coverage": result.get("retrieval_coverage", {}),
         "mcp_bounds": {
             "maximum_bytes": max_bytes,
             "trace_included": False,
@@ -1333,7 +1393,7 @@ def _tool_health(arguments: dict) -> str:
 # fidelis_get, fidelis_recent ────────────────────────────────────────────
 
 
-def _v2_hit_line(memory: dict, index: int) -> str:
+def _v2_hit_line(memory: dict, index: int, *, max_bytes: int | None = None) -> str:
     """One fidelis_recall hit line: id and recorded date always shown (per
     the real-user panel, the current get-by-id-later workflow needed the id
     on every line, not just non-current ones); a status marker only when
@@ -1359,7 +1419,28 @@ def _v2_hit_line(memory: dict, index: int) -> str:
     score = memory.get("score")
     if score is not None:
         parts.append(f"similarity={score}")
-    return f"  [{index}] ({'; '.join(parts)}) {text}"
+    prefix = f"  [{index}] ({'; '.join(parts)}) "
+    line = prefix + text
+    if max_bytes is None or len(line.encode("utf-8")) <= max_bytes:
+        return line
+
+    spans = exact_text_spans(memory, text)
+    best = spans[0] if spans else {"start": 0, "text": text}
+    start = best["start"]
+    label = "matched span" if spans else "record prefix"
+    note = f"[{label} at offset {start}. Use fidelis_get for the full record.] "
+    remaining = max(0, max_bytes - len((prefix + note).encode("utf-8")))
+    shown = best["text"].encode("utf-8")[:remaining].decode("utf-8", errors="ignore")
+    return prefix + note + shown
+
+
+def _read_limit(value: object, maximum: int) -> int | _ToolError:
+    """Validate before retrieval. JSON Schema integers include integral floats."""
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= maximum:
+        return _ToolError(f"error: limit must be an integer from 1 to {maximum}")
+    return value
 
 
 def _tool_fidelis_recall(arguments: dict) -> str:
@@ -1369,10 +1450,9 @@ def _tool_fidelis_recall(arguments: dict) -> str:
     query = arguments.get("query", "")
     if not isinstance(query, str) or not query.strip():
         return _ToolError("error: query is required")
-    try:
-        limit = max(1, min(int(arguments.get("limit", 5)), 20))
-    except (TypeError, ValueError):
-        return _ToolError("error: limit must be an integer")
+    limit = _read_limit(arguments.get("limit", 5), 20)
+    if isinstance(limit, _ToolError):
+        return limit
     mode = arguments.get("mode", "fast")
     if mode not in ("fast", "thorough"):
         return _ToolError(f"error: mode must be 'fast' or 'thorough', got {mode!r}")
@@ -1391,9 +1471,42 @@ def _tool_fidelis_recall(arguments: dict) -> str:
         # On backend failure, never silently fall back to a slower path --
         # report the error so the caller can retry or escalate itself.
         return _ToolError(f"error: {res['error']}")
+    coverage = res.get("retrieval_coverage", {})
+    if not isinstance(coverage, dict):
+        coverage = {}
+    coverage_warning = ""
+    if coverage.get("query_coverage") == "failed":
+        coverage_warning = "Search coverage failed."
+    elif coverage.get("failed_probes"):
+        coverage_warning = "Search coverage is partial after a candidate search failure."
+    elif coverage.get("canonical_embedding") == "incompatible":
+        coverage_warning = "Canonical vector search was unavailable for this request."
+    elif coverage.get("passage_search") == "unavailable":
+        coverage_warning = "Passage vector search was unavailable for this request."
+    elif coverage.get("rerank") == "failed" or str(res.get("method") or "").startswith(
+        "hybrid_fallback_no_embed"
+    ):
+        coverage_warning = "Search coverage is partial after a ranking failure."
+    elif coverage.get("candidate_search") == "candidate_budget_exhausted":
+        coverage_warning = "Search reached its candidate budget."
+    elif coverage.get("rerank") == "partial":
+        coverage_warning = "Search reached its ranking budget."
+    elif coverage.get("query_coverage") == "partial":
+        coverage_warning = "Search coverage is partial."
+    if coverage.get("historical_index") in {"legacy_unverified", "partial"}:
+        history = (
+            "Historical embedding coverage is partial."
+            if coverage["historical_index"] == "partial"
+            else "Historical embedding coverage is unverified."
+        )
+        coverage_warning = " ".join(filter(None, [coverage_warning, history]))
     memories = res.get("memories", [])[:limit]
     if not memories:
-        return f"no memories found (mode={mode})."
+        if coverage.get("query_coverage") == "failed":
+            return _ToolError(f"error: memory search failed (mode={mode}).")
+        return f"no memories found in this bounded search (mode={mode})." + (
+            f" {coverage_warning}" if coverage_warning else ""
+        )
     unknown_count = sum(
         1 for m in memories
         if isinstance(m.get("temporal"), dict)
@@ -1418,8 +1531,20 @@ def _tool_fidelis_recall(arguments: dict) -> str:
         + (f", {unknown_count} supersession unknown" if unknown_count else "")
         + ")."
     )
+    if coverage_warning:
+        header += f" {coverage_warning}"
     lines = [header] + [_v2_hit_line(m, i) for i, m in enumerate(memories, 1)]
-    return "\n".join(lines)
+    output = "\n".join(lines)
+    if len(output.encode("utf-8")) <= MCP_MAX_BYTES:
+        return output
+    budget = (MCP_MAX_BYTES - len(header.encode("utf-8"))) // len(memories) - 1
+    output = "\n".join([
+        header,
+        *(_v2_hit_line(m, i, max_bytes=budget) for i, m in enumerate(memories, 1)),
+    ])
+    if len(output.encode("utf-8")) <= MCP_MAX_BYTES:
+        return output
+    return _ToolError("error: recall exceeded the MCP presentation limit; request fewer hits.")
 
 
 def _tool_fidelis_correct(arguments: dict) -> str:
@@ -1548,10 +1673,9 @@ def _tool_fidelis_get(arguments: dict) -> str:
 def _tool_fidelis_recent(arguments: dict) -> str:
     """fidelis_recent (PACKET F3, NEW): newest records by recorded_at, or
     corrections only, via F2b."""
-    try:
-        limit = max(1, min(int(arguments.get("limit", 10)), 50))
-    except (TypeError, ValueError):
-        return _ToolError("error: limit must be an integer")
+    limit = _read_limit(arguments.get("limit", 10), 50)
+    if isinstance(limit, _ToolError):
+        return limit
     kind = arguments.get("kind", "all")
     if kind not in ("all", "corrections"):
         return _ToolError(f"error: kind must be 'all' or 'corrections', got {kind!r}")

@@ -2,9 +2,18 @@
 
 ## [Unreleased]
 
+- Reject invalid MCP recall and recent result limits before reading any
+  records. The error reports the supported range for each tool.
 - Embed long records in bounded windows so dense recall can match text
   throughout a record. Direct queries return the original record and can
   identify the matching passage.
+- Report matched passages and bounded retrieval coverage through hybrid
+  recall, orientation, structured inquiry, and MCP recall.
+- Add offline, resumable embedding backfill and verify historical scope
+  separately from query coverage. Each local store directory supports one
+  writable Fidelis server at a time.
+- Bound decomposed and optional reranking work while retaining admitted
+  candidates and reporting partial coverage when a bound is reached.
 - Bind both host ports to loopback in the Docker Compose stack and pin the
   Python and Ollama images to multi-platform registry digests.
 - Show the model download, login service and persistent storage paths before

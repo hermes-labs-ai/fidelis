@@ -19,6 +19,9 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping, Sequence
 
+from fidelis.evidence_status import exact_text_spans
+from fidelis.passage_index import DenseCoverage, dense_coverage, note_dense_status
+
 
 INQUIRY_SCHEMA_VERSION = "fidelis.inquiry-result/v1"
 ASK_SCHEMA_VERSION = "fidelis.structured-ask/v1"
@@ -1134,6 +1137,9 @@ def _result_record(
     for field in ("metadata", "created_at", "recorded_at", "supersession"):
         if candidate.get(field) is not None:
             result[field] = candidate[field]
+    matched_spans = exact_text_spans(candidate, text)
+    if matched_spans:
+        result["matched_spans"] = matched_spans
     return result
 
 
@@ -1149,9 +1155,20 @@ def _guidance(
         return f"Found {found_text}, so retrieval stopped because structural sufficiency was reached."
     if stop_reason == "unresolved_ask":
         return "Found no resolved operation or subject, so retrieval stopped."
+    if stop_reason == "retrieval_unavailable":
+        return "The requested memory searches failed. Evidence coverage is unknown."
+    if stop_reason == "retrieval_incomplete":
+        return (
+            f"Found {found_text} in a partial search. Some retrieval work could not finish, "
+            "so evidence coverage is incomplete."
+        )
+    budget = {
+        "candidate_budget_exhausted": "candidate",
+        "selection_budget_exhausted": "selection",
+    }.get(stop_reason, "pass")
     return (
-        f"Found {found_text}, but missing {missing_text}, so retrieval stopped "
-        "because the pass budget was exhausted."
+        f"The bounded search found {found_text} and left {missing_text} unresolved "
+        f"when the {budget} budget was exhausted."
     )
 
 
@@ -1167,6 +1184,24 @@ def run_inquiry(
 ) -> dict[str, Any]:
     """Run one bounded inquiry against the canonical hybrid candidate owner."""
 
+    with dense_coverage() as coverage:
+        return _run_inquiry(
+            memory, cfg, query, policy=policy, include_trace=include_trace,
+            overrides=overrides, retriever=retriever, coverage=coverage,
+        )
+
+
+def _run_inquiry(
+    memory: Any,
+    cfg: Mapping[str, Any],
+    query: str,
+    *,
+    policy: str | Mapping[str, Any],
+    include_trace: bool,
+    overrides: Mapping[str, Any] | None,
+    retriever: Retriever | None,
+    coverage: DenseCoverage,
+) -> dict[str, Any]:
     if policy != "auto" and not isinstance(policy, Mapping):
         raise ValueError("policy must be 'auto' or a mapping of constrained overrides")
     supplied = dict(overrides or {})
@@ -1215,6 +1250,7 @@ def run_inquiry(
             },
             "disposition": "abstain",
             "stop_reason": "unresolved_ask",
+            "retrieval_coverage": coverage.public(),
             "guidance": _guidance(
                 covered=(),
                 missing=initial_missing,
@@ -1248,6 +1284,7 @@ def run_inquiry(
     missing = list(needed_roles)
     contradiction_searched = False
     diversity_attempted = False
+    retrieval_incomplete = False
     inspected = 0
     stop_reason = "budget_exhausted"
     sufficiency: dict[str, Any] = {
@@ -1261,16 +1298,29 @@ def run_inquiry(
         missing_before = list(missing)
         targets = _target_roles(ask, compiled, pass_number, missing_before)
         pass_query = _pass_query(ask, pass_number, targets)
-        contradiction_searched = contradiction_searched or "contradiction" in targets
-        diversity_attempted = diversity_attempted or (
-            compiled.source_diversity_required
-            and ("independent_support" in targets or pass_number > 1)
+        with dense_coverage() as pass_coverage:
+            try:
+                candidates, method = retriever(
+                    pass_query, compiled.initial_candidate_count, targets, pass_number,
+                )
+            except Exception:
+                note_dense_status("failed")
+                candidates, method = [], "retrieval_failed"
+        outcome = pass_coverage.public()
+        pass_incomplete = bool(
+            outcome["failed_probes"]
+            or outcome["rerank"] in {"failed", "partial"}
+            or outcome["canonical_embedding"] == "incompatible"
+            or outcome["passage_search"] == "unavailable"
+            or outcome["sparse_search"] in {"failed", "incomplete"}
         )
-        candidates, method = retriever(
-            pass_query,
-            compiled.initial_candidate_count,
-            targets,
-            pass_number,
+        retrieval_incomplete = retrieval_incomplete or pass_incomplete
+        contradiction_searched = contradiction_searched or (
+            "contradiction" in targets and not pass_incomplete
+        )
+        diversity_attempted = diversity_attempted or (
+            not pass_incomplete and compiled.source_diversity_required
+            and ("independent_support" in targets or pass_number > 1)
         )
         candidates = list(candidates)
         inspected += len(candidates)
@@ -1383,6 +1433,9 @@ def run_inquiry(
             contradiction_searched=contradiction_searched,
             source_diversity_attempted=diversity_attempted,
         )
+        if retrieval_incomplete:
+            sufficiency["checks"]["retrieval_coverage_available"] = False
+            sufficiency["sufficient"] = False
         pass_stop_reason = None
         if sufficiency["sufficient"]:
             stop_reason = "structurally_sufficient"
@@ -1393,6 +1446,18 @@ def run_inquiry(
         elif pass_number == compiled.maximum_passes:
             stop_reason = "budget_exhausted"
             pass_stop_reason = stop_reason
+        if pass_stop_reason and retrieval_incomplete:
+            stop_reason = (
+                "retrieval_unavailable"
+                if coverage.public()["query_coverage"] == "failed"
+                else "retrieval_incomplete"
+            )
+            pass_stop_reason = stop_reason
+        elif (
+            pass_stop_reason == "budget_exhausted"
+            and coverage.public()["candidate_search"] == "candidate_budget_exhausted"
+        ):
+            stop_reason = pass_stop_reason = "candidate_budget_exhausted"
         passes.append(
             {
                 "pass_number": pass_number,
@@ -1403,6 +1468,7 @@ def run_inquiry(
                     "candidate_sources": list(compiled.candidate_sources),
                 },
                 "retrieval_method": method,
+                "retrieval_coverage": outcome,
                 "candidate_ids": [
                     _record_id(candidate, index)
                     for index, candidate in enumerate(candidates)
@@ -1454,6 +1520,7 @@ def run_inquiry(
         "structural_sufficiency": sufficiency,
         "disposition": disposition,
         "stop_reason": stop_reason,
+        "retrieval_coverage": coverage.public(),
         "guidance": _guidance(
             covered=covered_roles,
             missing=missing,

@@ -334,7 +334,35 @@ def _ambiguity(
     return {"state": "none", "reason": None}
 
 
-def _evidence_item(record: Mapping[str, Any], roles: list[str]) -> dict[str, Any]:
+def _exact_text_spans(item: Mapping[str, Any], text: str) -> list[dict[str, Any]]:
+    spans = item.get("matched_spans")
+    if not isinstance(spans, list):
+        return []
+    exact = []
+    for span in spans:
+        if not isinstance(span, dict):
+            continue
+        start, end, excerpt = span.get("start"), span.get("end"), span.get("text")
+        if (
+            type(start) is int and type(end) is int
+            and 0 <= start < end <= len(text)
+            and isinstance(excerpt, str) and excerpt == text[start:end]
+        ):
+            exact.append(span)
+    return exact
+
+
+def exact_text_spans(item: Mapping[str, Any], text: str) -> list[dict[str, Any]]:
+    """Validate code-point ranges against canonical text and project stable span fields."""
+    return [
+        {"start": span["start"], "end": span["end"], "text": span["text"]}
+        for span in _exact_text_spans(item, text)
+    ]
+
+
+def _evidence_item(
+    record: Mapping[str, Any], roles: list[str], anchors: list[str],
+) -> dict[str, Any]:
     item = dict(record)
     text = str(record.get("text") or record.get("raw_text") or "")
     adjustments = record.get("retrieval_adjustments")
@@ -361,6 +389,14 @@ def _evidence_item(record: Mapping[str, Any], roles: list[str]) -> dict[str, Any
             "truncated": bool(record.get("truncated", False)),
         }
     )
+    if "matched_spans" in item:
+        item["matched_spans"] = [
+            {
+                **span,
+                "may_support": _roles({**item, "text": span["text"]}, anchors, roles),
+            }
+            for span in exact_text_spans(item, text)
+        ]
     return item
 
 
@@ -373,6 +409,14 @@ def _healthy_source() -> dict[str, Any]:
         "failure_class": None,
         "authority_limitation": None,
     }
+
+
+def _candidate_budget_exhausted(result: Mapping[str, Any]) -> bool:
+    coverage = result.get("retrieval_coverage")
+    return (
+        isinstance(coverage, Mapping)
+        and coverage.get("candidate_search") == "candidate_budget_exhausted"
+    )
 
 
 def build_evidence_envelope(
@@ -406,7 +450,7 @@ def build_evidence_envelope(
         roles = _roles(record, anchors, required) if required else []
         record_roles.append((record, roles))
         covered_set.update(roles)
-        evidence.append(_evidence_item(record, roles))
+        evidence.append(_evidence_item(record, roles, anchors))
 
     ambiguity = (
         _ambiguity(query, anchors, result, record_roles)
@@ -449,14 +493,14 @@ def build_evidence_envelope(
         status = "degraded_evidence"
     elif ambiguity["state"] != "none":
         status = "incomplete_evidence"
-    elif required and not covered:
-        status = "no_supported_result"
+    elif not evidence or (required and not covered):
+        status = (
+            "incomplete_evidence" if _candidate_budget_exhausted(result) else "no_supported_result"
+        )
     elif required and missing:
         status = "incomplete_evidence"
-    elif evidence:
-        status = "supported_evidence"
     else:
-        status = "no_supported_result"
+        status = "supported_evidence"
 
     trace = result.get("retrieval_trace")
     plan = result.get("plan")
@@ -493,6 +537,7 @@ def build_evidence_envelope(
         "shown_count": len(evidence),
     }
     for key in (
+        "retrieval_coverage",
         "retrieval_brief",
         "retrieval_attempts",
         "retrieval_telemetry",
@@ -506,6 +551,61 @@ def _json_size(payload: Mapping[str, Any]) -> int:
     return len(
         json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     )
+
+
+def _clip_evidence_item(item: dict[str, Any]) -> None:
+    raw = str(item["raw_text"])
+    roles = item.get("may_support", [])
+    spans = []
+    if item.get("raw_text_complete"):
+        spans = [span for span in _exact_text_spans(item, raw) if len(span["text"]) < len(raw)]
+    if spans:
+        best = max(
+            spans, key=lambda span: (len(span.get("may_support", [])), -len(span["text"])),
+        )
+        clipped = best["text"]
+        start = best["start"]
+        visible_roles = [role for role in roles if role in best.get("may_support", [])]
+    else:
+        encoded = raw.encode("utf-8")
+        clipped = encoded[:len(encoded) // 2].decode("utf-8", errors="ignore")
+        start = item.get("raw_text_span", {}).get("start", 0)
+        # A clipped parent prefix has no independently attributed facet support.
+        visible_roles = []
+    item["raw_text"] = clipped
+    if item.get("text") == raw:
+        item["text"] = clipped
+    item["raw_text_span"] = {"start": start, "end": start + len(clipped)}
+    item["raw_text_complete"] = False
+    item["truncated"] = True
+    item["may_support"] = visible_roles
+    item.pop("matched_spans", None)
+
+
+def _refresh_visible_coverage(
+    envelope: dict[str, Any], evidence: list[Any], originally_covered: list[str],
+) -> None:
+    required = envelope.get("required_facets", [])
+    visible = [item for item in evidence if isinstance(item, dict) and item.get("raw_text")]
+    supported = {role for item in visible for role in item.get("may_support", [])}
+    covered = [role for role in required if role in supported]
+    missing = [role for role in required if role not in supported]
+    envelope["covered_facets"] = covered
+    envelope["missing_facets"] = missing
+    if envelope.get("status") in {"not_needed", "degraded_evidence"}:
+        return
+    if envelope.get("ambiguity", {}).get("state", "none") != "none":
+        envelope["status"] = "incomplete_evidence"
+    elif not visible or (required and not covered):
+        incomplete = (
+            originally_covered or _candidate_budget_exhausted(envelope)
+            or (not visible and any(item.get("truncated") for item in evidence if isinstance(item, dict)))
+        )
+        envelope["status"] = "incomplete_evidence" if incomplete else "no_supported_result"
+    elif missing:
+        envelope["status"] = "incomplete_evidence"
+    else:
+        envelope["status"] = "supported_evidence"
 
 
 def bound_mcp_envelope(
@@ -527,6 +627,7 @@ def bound_mcp_envelope(
     evidence = bounded.get("evidence")
     if not isinstance(evidence, list):
         evidence = []
+    originally_covered = bounded.get("covered_facets", [])
     while _json_size(bounded) > max_bytes:
         candidates = [
             item for item in evidence
@@ -535,21 +636,15 @@ def bound_mcp_envelope(
         if not candidates:
             break
         largest = max(candidates, key=lambda item: len(str(item["raw_text"]).encode("utf-8")))
-        raw = str(largest["raw_text"])
-        encoded = raw.encode("utf-8")
-        keep = max(0, len(encoded) // 2)
-        truncated = encoded[:keep].decode("utf-8", errors="ignore")
-        largest["raw_text"] = truncated
-        if largest.get("text") == raw:
-            largest["text"] = truncated
-        largest["raw_text_complete"] = False
-        largest["truncated"] = True
+        _clip_evidence_item(largest)
         bounded["bounds"]["truncated"] = True
+        if bounded.get("schema_version") == SCHEMA_VERSION:
+            _refresh_visible_coverage(bounded, evidence, originally_covered)
 
     if _json_size(bounded) <= max_bytes:
         return bounded
 
-    return {
+    overflow = {
         "schema_version": SCHEMA_VERSION,
         "status": "degraded_evidence",
         "query_shape": bounded.get("query_shape", "other"),
@@ -581,6 +676,9 @@ def bound_mcp_envelope(
         "trace": None,
         "limitation": LIMITATION,
     }
+    if "retrieval_coverage" in bounded:
+        overflow["retrieval_coverage"] = bounded["retrieval_coverage"]
+    return overflow
 
 
 def compact_json(payload: Mapping[str, Any]) -> str:

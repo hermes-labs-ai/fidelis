@@ -17,10 +17,11 @@ fidelis CLI
   fidelis seed   ~/memory/ ~/notes/  bulk-seed from markdown files
   fidelis health                     check server health
   fidelis capabilities               inspect deterministic runtime capabilities
+  fidelis embedding-backfill         inspect or backfill an explicitly selected offline store
   fidelis relation-backfill-dry-run records.json
   fidelis server                     start the server (alias for fidelis-server)
 
-All commands talk to the HTTP server. After `fidelis init` the service runs
+Memory commands use the HTTP server. After `fidelis init` the service runs
 under your OS service manager (launchd on macOS, systemd on Linux).
 """
 
@@ -388,6 +389,33 @@ def cmd_capabilities(args):
     print(json.dumps(_get("/capabilities"), indent=2, sort_keys=True))
 
 
+def cmd_embedding_backfill(args):
+    from fidelis.embedding_backfill import BackfillError, run_embedding_backfill
+    from fidelis.store_lease import StoreBusyError
+
+    try:
+        report = run_embedding_backfill(
+            args.store,
+            collection=args.collection,
+            user_id=args.user_id,
+            model=args.model,
+            model_digest=args.model_digest,
+            batch_size=args.batch_size,
+            apply=args.apply,
+            expected_collection_id=args.expect_collection_id,
+            ollama_url=args.ollama_url,
+        )
+    except (BackfillError, StoreBusyError, ValueError, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+    except Exception as exc:
+        print(f"Error: backfill backend unavailable ({type(exc).__name__})", file=sys.stderr)
+        raise SystemExit(1) from exc
+    print(json.dumps(report, indent=2, sort_keys=True))
+    if report["failure"]:
+        raise SystemExit(1)
+
+
 def cmd_relation_backfill_dry_run(args):
     from pathlib import Path
 
@@ -633,6 +661,28 @@ def main():
         help="Show deterministic build, feature, schema, and invocation state",
     )
     p_capabilities.set_defaults(func=cmd_capabilities)
+
+    from fidelis.embedding_backfill import DEFAULT_BATCH_SIZE, MAX_BATCH_SIZE
+
+    p_embeddings = sub.add_parser(
+        "embedding-backfill", help="Inspect or backfill one batch in an explicit offline store",
+    )
+    p_embeddings.add_argument("--store", required=True, help="Path to the existing Chroma store")
+    p_embeddings.add_argument("--collection", required=True, help="Canonical Chroma collection")
+    p_embeddings.add_argument("--user-id", required=True, help="Fidelis storage namespace")
+    p_embeddings.add_argument("--model", required=True, help="Configured Ollama embedding model")
+    p_embeddings.add_argument("--model-digest", required=True, help="Full Ollama SHA-256 model digest")
+    p_embeddings.add_argument(
+        "--batch-size", type=int, default=DEFAULT_BATCH_SIZE, metavar=f"1..{MAX_BATCH_SIZE}",
+    )
+    p_embeddings.add_argument(
+        "--ollama-url", default="http://127.0.0.1:11434", help="Local Ollama embedding endpoint",
+    )
+    p_embeddings.add_argument("--apply", action="store_true", help="Commit one batch")
+    p_embeddings.add_argument(
+        "--expect-collection-id", help="Collection ID returned by inspection (required with --apply)",
+    )
+    p_embeddings.set_defaults(func=cmd_embedding_backfill)
 
     p_backfill = sub.add_parser(
         "relation-backfill-dry-run",
