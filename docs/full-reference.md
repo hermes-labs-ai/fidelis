@@ -418,6 +418,10 @@ dead sources themselves are never automatically retried.
 
 ## MCP contracts
 
+For Claude Code with the published 0.3.0 package, use the
+[native registration in the setup guide](../README.md#connect-an-agent).
+Check its user-scope entry in Claude Code and verify tool discovery after restart.
+
 `fidelis mcp status --client CLIENT` inspects the saved registration for Claude
 Code (`claude`, the default), Codex, Cursor, Copilot CLI, Gemini CLI, or OpenClaw.
 It does not write configuration, create backups, repair entries, or start an

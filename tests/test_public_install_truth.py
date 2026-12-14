@@ -41,6 +41,10 @@ def test_public_install_guides_pin_the_distribution_and_reference_points_to_setu
         ), path
     assert "## Install Fidelis\n" in (ROOT / "README.md").read_text()
     assert "../README.md#install-fidelis" in (ROOT / "docs" / "full-reference.md").read_text()
+    assert (
+        "claude mcp add --scope user --transport stdio fidelis -- uvx "
+        f"--from fidelis-memory=={version} fidelis mcp serve"
+    ) in (ROOT / "README.md").read_text()
 
 
 def test_python_and_citation_versions_match_package():

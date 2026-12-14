@@ -90,14 +90,22 @@ corpus, queue, and checkpoints for future use or recovery.
 ## Connect an agent
 
 Start the [persistent service](#set-up-a-persistent-installation) and choose one
-matching 0.3.0 MCP registration. Run the Codex or Claude Code installer from
-the Fidelis environment you want that client to launch.
+matching 0.3.0 MCP registration. For Codex, run the installer from the Fidelis
+environment you want Codex to launch.
 
 ```bash
 fidelis mcp install --client codex
-# For Claude Code:
-fidelis mcp install --client claude
 ```
+
+For Claude Code with the published 0.3.0 package, use its native MCP command
+with `uvx` on PATH. Remove any earlier Fidelis registration or disable an
+older Fidelis plugin before adding this entry.
+
+```bash
+claude mcp add --scope user --transport stdio fidelis -- uvx --from fidelis-memory==0.3.0 fidelis mcp serve
+```
+
+[Claude Code setup in the 0.3.0 release notes](https://github.com/hermes-labs-ai/fidelis/releases/tag/v0.3.0)
 
 For Gemini CLI, put `uvx` on PATH and install the extension once.
 
