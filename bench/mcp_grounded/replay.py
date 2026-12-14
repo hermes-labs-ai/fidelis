@@ -24,6 +24,7 @@ from zipfile import ZipFile
 
 FIXTURE = Path(__file__).with_name("fixture.json")
 PROTOCOL = "2025-06-18"
+RESPONSE_TIMEOUT_SECONDS = 90
 EMBED = "nomic-embed-text:latest"
 READER = "qwen3.5:grounded-61-q4"
 DIGESTS = {
@@ -118,6 +119,7 @@ class Bridge:
     def __init__(self, process):
         self.process = process
         self.sequence = 0
+        self.expired: set[int] = set()
 
     async def rpc(self, method: str, params: dict, *, notification: bool = False):
         msg = {"jsonrpc": "2.0", "method": method, "params": params}
@@ -128,11 +130,24 @@ class Bridge:
         await asyncio.wait_for(self.process.stdin.drain(), timeout=10)
         if notification:
             return None
-        line = await asyncio.wait_for(self.process.stdout.readline(), timeout=90)
-        response = json.loads(line)
-        if response.get("id") != self.sequence or "error" in response:
-            raise ReplayError(f"MCP {method} request failed: {response}")
-        return response["result"]
+        event_loop = asyncio.get_running_loop()
+        deadline = event_loop.time() + RESPONSE_TIMEOUT_SECONDS
+        while True:
+            try:
+                line = await asyncio.wait_for(
+                    self.process.stdout.readline(), timeout=deadline - event_loop.time(),
+                )
+            except asyncio.TimeoutError:
+                self.expired.add(self.sequence)
+                raise
+            response = json.loads(line)
+            response_id = response.get("id")
+            if type(response_id) is int and response_id in self.expired:
+                self.expired.remove(response_id)
+                continue
+            if response_id != self.sequence or "error" in response:
+                raise ReplayError(f"MCP {method} request failed: {response}")
+            return response["result"]
 
     async def call(self, name: str, **arguments) -> str:
         result = await self.rpc("tools/call", {"name": name, "arguments": arguments})
@@ -336,11 +351,14 @@ async def run_cases(bridge, fixture, base, log):
             calls = [line.split() for line in stream]
         routes = [dict(outcome=line[3], path=line[5], http_status=line[6])
                   for line in calls if len(line) == 7 and line[2] == "fidelis_recall"]
-        if routes:
-            row["backend_call"] = routes[-1]
-        if len(routes) != 1 or routes[0]["path"] != "/query":
-            row.pop("recall", None)
-            row["errors"].setdefault("recall", "Default MCP call could not be attributed to /query")
+        if "recall" in row:
+            # The bridge is serial. Any late diagnostics from a timed-out call
+            # precede the log line for the response we just matched by RPC id.
+            if routes and routes[-1] == {"outcome": "ok", "path": "/query", "http_status": "200"}:
+                row["backend_call"] = routes[-1]
+            else:
+                row.pop("recall")
+                row["errors"]["recall"] = "Default MCP call could not be attributed to /query"
         for arm in ("mcp", "no_memory"):
             if arm == "mcp" and "recall" not in row:
                 continue

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -69,3 +71,28 @@ def test_fixture_expected_values_are_literal_and_all_categories_are_present():
     for question in fixture["questions"]:
         for expected in question["expected"]:
             assert expected["value"] in sources[expected["record"]]["text"]
+
+
+def test_late_reply_after_timeout_does_not_displace_the_next_question(monkeypatch):
+    class Writer:
+        def write(self, payload):
+            return len(payload)
+
+        async def drain(self):
+            pass
+
+    async def exercise():
+        stdout = asyncio.StreamReader()
+        bridge = replay.Bridge(SimpleNamespace(stdin=Writer(), stdout=stdout))
+        monkeypatch.setattr(replay, "RESPONSE_TIMEOUT_SECONDS", 0.005)
+        with pytest.raises(asyncio.TimeoutError):
+            await bridge.rpc("tools/call", {})
+        assert bridge.expired == {1}
+
+        monkeypatch.setattr(replay, "RESPONSE_TIMEOUT_SECONDS", 1)
+        stdout.feed_data(b'{"jsonrpc":"2.0","id":1,"result":"late"}\n')
+        stdout.feed_data(b'{"jsonrpc":"2.0","id":2,"result":"matched"}\n')
+        assert await bridge.rpc("tools/call", {}) == "matched"
+        assert bridge.expired == set()
+
+    asyncio.run(exercise())

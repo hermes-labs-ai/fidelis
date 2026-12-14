@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Add a [grounded-answer benchmark](bench/mcp_grounded/README.md) that runs
+  default recall through MCP and grades exact citations, corrections, and abstention.
+
 ## 0.3.0rc2
 
 - Preview seed chunk counts offline with `--dry-run`, even with a curator configured.
