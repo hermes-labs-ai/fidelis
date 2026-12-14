@@ -1,0 +1,122 @@
+name: Fidelis local embedding provider evaluation
+
+on:
+  push:
+    branches: [codex/fidelis-provider-evaluation-1214]
+
+permissions:
+  contents: read
+
+jobs:
+  runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: "3.12.13"
+
+      - name: Verify wheel and install the evaluation runtimes
+        run: |
+          work="$RUNNER_TEMP/fidelis-provider"
+          mkdir -p "$work/dist" "$work/model/onnx" receipts
+          wheel="fidelis_memory-0.3.0rc2-py3-none-any.whl"
+          curl --fail --silent --show-error --location --retry 2 --max-time 60 \
+            "https://files.pythonhosted.org/packages/3f/83/aa37f5b7a1bfa70e1fbf9d1466895a207ff9cbbacde3a52046733f2b8b91/$wheel" \
+            -o "$work/dist/$wheel"
+          printf '%s  %s\n' 6281f3b389780a07f7563d2a5a7ce7becfb370097697bb8cdba8548cc719ffca "$wheel" \
+            > receipts/SHA256SUMS.wheels
+          (cd "$work/dist" && sha256sum --check "$GITHUB_WORKSPACE/receipts/SHA256SUMS.wheels")
+          python -m venv "$work/rc"
+          "$work/rc/bin/python" -m pip install "$work/dist/$wheel" \
+            chromadb==1.5.9 mem0ai==2.2.1 ollama==0.6.5
+          "$work/rc/bin/python" -m pip check
+          "$work/rc/bin/python" -m pip list --format=json > receipts/fidelis-dependencies.json
+          python -m venv "$work/onnx"
+          "$work/onnx/bin/python" -m pip install fastembed==0.7.4 onnxruntime==1.24.4
+          "$work/onnx/bin/python" -m pip check
+          "$work/onnx/bin/python" -m pip list --format=json > receipts/onnx-dependencies.json
+
+      - name: Verify the pinned ONNX weights and preprocessing files
+        run: |
+          work="$RUNNER_TEMP/fidelis-provider"
+          revision=e9b6763023c676ca8431644204f50c2b100d9aab
+          model="https://huggingface.co/nomic-ai/nomic-embed-text-v1.5/resolve/$revision"
+          cd "$work/model"
+          for file in config.json special_tokens_map.json tokenizer.json tokenizer_config.json; do
+            curl --fail --silent --show-error --location --retry 2 --max-time 60 "$model/$file" -o "$file"
+          done
+          test "$(git hash-object config.json)" = "785a8d58b3e2c47f9709d7ac87759a6ac96a106f"
+          test "$(git hash-object special_tokens_map.json)" = "9bbecc17cabbcbd3112c14d6982b51403b264bfa"
+          test "$(git hash-object tokenizer.json)" = "688882a79f44442ddc1f60d70334a7ff5df0fb47"
+          test "$(git hash-object tokenizer_config.json)" = "99ada2882080d1e1f5333a2584c433ded174795c"
+          curl --fail --silent --show-error --location --retry 2 --max-time 240 \
+            "$model/onnx/model_quantized.onnx" -o onnx/model_quantized.onnx
+          printf '%s  %s\n' b4342336debaea79de872370664b0aaeb67dea4605513d00ee236ea871a81f27 \
+            onnx/model_quantized.onnx | sha256sum --check
+          sha256sum config.json special_tokens_map.json tokenizer.json tokenizer_config.json onnx/model_quantized.onnx \
+            > "$GITHUB_WORKSPACE/receipts/SHA256SUMS.onnx"
+
+      - name: Verify the upstream Ollama release
+        run: |
+          work="$RUNNER_TEMP/fidelis-provider"
+          archive=ollama-linux-amd64.tar.zst
+          mkdir -p "$work/ollama"
+          curl --fail --silent --show-error --location --retry 2 --max-time 240 \
+            "https://github.com/ollama/ollama/releases/download/v0.40.22/$archive" \
+            -o "$work/$archive"
+          printf '%s  %s\n' \
+            6145ff43ff5238ad5ff4ddec271f45ab87e6f068dd6be8c288b95417e78c4bc2 "$archive" \
+            > receipts/SHA256SUMS.ollama
+          (cd "$work" && sha256sum --check "$GITHUB_WORKSPACE/receipts/SHA256SUMS.ollama")
+          tar --zstd -xf "$work/$archive" -C "$work/ollama"
+          rm -- "$work/$archive"
+
+      - name: Compare both local providers through the public wheel
+        run: |
+          work="$RUNNER_TEMP/fidelis-provider"
+          mkdir -p "$work/model-home" "$work/models"
+          cpu_list="$(python -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')"
+          export OLLAMA_HOST=127.0.0.1:18619
+          export OLLAMA_MODELS="$work/models"
+          export OLLAMA_NO_CLOUD=1
+          export OLLAMA_KEEP_ALIVE=10m
+          export OLLAMA_NUM_PARALLEL=1
+          export OLLAMA_MAX_LOADED_MODELS=1
+          export CUDA_VISIBLE_DEVICES=-1
+          export HF_HUB_OFFLINE=1
+          export HF_HUB_DISABLE_TELEMETRY=1
+          export TOKENIZERS_PARALLELISM=false
+          ollama="$work/ollama/bin/ollama"
+          HOME="$work/model-home" taskset --cpu-list "$cpu_list" "$ollama" serve > "$work/ollama.log" 2>&1 &
+          model_pid=$!
+          trap 'kill "$model_pid" 2>/dev/null || true; wait "$model_pid" || true' EXIT
+          curl --fail --silent --show-error --retry-connrefused --retry 10 --retry-delay 1 \
+            "http://$OLLAMA_HOST/api/version" > receipts/ollama-version.json
+          HOME="$work/model-home" "$ollama" pull nomic-embed-text
+          curl --fail --silent --show-error "http://$OLLAMA_HOST/api/tags" > receipts/ollama-tags.json
+          jq -e '.models[] | select(.name == "nomic-embed-text:latest") |
+            .digest == "0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f"' receipts/ollama-tags.json
+          sha256sum .github/fixtures/evaluate_embedding_provider.py .github/fixtures/verify_mcp_ubuntu.py \
+            > receipts/SHA256SUMS.scripts
+          timeout 540 taskset --cpu-list "$cpu_list" "$work/onnx/bin/python" \
+            .github/fixtures/evaluate_embedding_provider.py "$work/rc/bin/python" 18619 "$model_pid" "$work/model" \
+            "$work" | tee receipts/provider-evaluation.json
+          jq -e '.schema == "fidelis-provider-evaluation-v1" and
+            .ollama.confirmed_records == 10 and .fastembed.confirmed_records == 10 and
+            .ollama.n == 8 and .fastembed.n == 8' receipts/provider-evaluation.json
+
+      - name: Retain fixture receipts
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: fidelis-embedding-provider
+          path: receipts/
+          retention-days: 14
