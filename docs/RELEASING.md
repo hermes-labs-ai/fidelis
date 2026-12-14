@@ -49,14 +49,14 @@ mark the GitHub release as a pre-release.
 1. Merge the coordinated version PR only after repository checks, Hermes Gate,
    and a bounded independent review pass.
 2. Create annotated tag `vX.Y.Z` at the exact merged commit and push the tag.
-3. Dispatch `.github/workflows/release.yml` with that existing tag. It verifies
+3. For a preview, first record the default PyPI version and latest MCP Registry
+   launcher. Dispatch `.github/workflows/release.yml` with that existing tag. It verifies
    the tag/version match, lints, tests, builds, runs `twine check`, publishes to
    PyPI by OIDC, and publishes `server.json` to the MCP Registry only for a final X.Y.Z version.
    For a preview, dispatch the workflow from the reviewed main branch. Check
    that the registry job is skipped and create the GitHub release with
    `--prerelease --latest=false` using the prepared release notes.
-4. For this preview, confirm the default PyPI release stays 0.2.1 and MCP
-   Registry latest stays 0.2.2-registry.1 launching `fidelis-memory@0.2.1`.
+4. For a preview, confirm that both still point to the same stable package afterward.
    Verify the GitHub Release, PyPI version, MCP Registry version, source archive,
    and Gemini extension manifest from public URLs. A green workflow without
    those read-backs is not a finished release.
