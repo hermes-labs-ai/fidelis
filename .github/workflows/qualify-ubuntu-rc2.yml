@@ -1,0 +1,102 @@
+name: Fidelis RC2 on Ubuntu
+
+on:
+  push:
+    branches: [codex/fidelis-ubuntu-rc2-fixture-1214]
+
+permissions:
+  contents: read
+
+jobs:
+  runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: "3.12.13"
+
+      - name: Install the two verified public wheels
+        run: |
+          work="$RUNNER_TEMP/fidelis-fixture"
+          mkdir -p "$work/dist" receipts
+          old="fidelis_memory-0.2.2-py3-none-any.whl"
+          rc="fidelis_memory-0.3.0rc2-py3-none-any.whl"
+          curl --fail --silent --show-error --location --retry 2 \
+            https://files.pythonhosted.org/packages/d8/e8/5027801165cc381a2b02f4b42c256189e3c2bdce7d7a71e6e08bdc0724c4/${old} \
+            -o "$work/dist/$old"
+          curl --fail --silent --show-error --location --retry 2 \
+            https://files.pythonhosted.org/packages/3f/83/aa37f5b7a1bfa70e1fbf9d1466895a207ff9cbbacde3a52046733f2b8b91/${rc} \
+            -o "$work/dist/$rc"
+          printf '%s  %s\n' \
+            6ce7e16b52d38bdbc35bd1ced2c9bd0d7a68aa6e1cfa0586efde926364278a04 "$old" \
+            6281f3b389780a07f7563d2a5a7ce7becfb370097697bb8cdba8548cc719ffca "$rc" \
+            > receipts/SHA256SUMS.wheels
+          (cd "$work/dist" && sha256sum --check "$GITHUB_WORKSPACE/receipts/SHA256SUMS.wheels")
+          python -m venv "$work/legacy"
+          python -m venv "$work/rc"
+          "$work/legacy/bin/python" -m pip install "$work/dist/$old" \
+            chromadb==1.5.9 mem0ai==2.2.1 ollama==0.6.5
+          "$work/legacy/bin/python" -m pip check
+          "$work/legacy/bin/python" -m pip list --format=json > receipts/legacy-dependencies.json
+          "$work/rc/bin/python" -m pip install "$work/dist/$rc" \
+            chromadb==1.5.9 mem0ai==2.2.1 ollama==0.6.5
+          "$work/rc/bin/python" -m pip check
+          "$work/rc/bin/python" -m pip list --format=json > receipts/rc-dependencies.json
+
+      - name: Verify the upstream Ollama release
+        run: |
+          work="$RUNNER_TEMP/fidelis-fixture"
+          archive=ollama-linux-amd64.tar.zst
+          mkdir -p "$work/ollama"
+          curl --fail --silent --show-error --location --retry 2 --max-time 240 \
+            "https://github.com/ollama/ollama/releases/download/v0.40.22/$archive" \
+            -o "$work/$archive"
+          printf '%s  %s\n' \
+            6145ff43ff5238ad5ff4ddec271f45ab87e6f068dd6be8c288b95417e78c4bc2 "$archive" \
+            > receipts/SHA256SUMS.ollama
+          (cd "$work" && sha256sum --check "$GITHUB_WORKSPACE/receipts/SHA256SUMS.ollama")
+          tar --zstd -xf "$work/$archive" -C "$work/ollama"
+          rm -- "$work/$archive"
+
+      - name: Replay migration, rollback, and MCP interactions
+        run: |
+          work="$RUNNER_TEMP/fidelis-fixture"
+          mkdir -p "$work/proof" "$work/model-home" "$work/models"
+          export OLLAMA_HOST=127.0.0.1:18619
+          export OLLAMA_MODELS="$work/models"
+          export OLLAMA_NO_CLOUD=1
+          export OLLAMA_KEEP_ALIVE=10m
+          export OLLAMA_NUM_PARALLEL=1
+          export OLLAMA_MAX_LOADED_MODELS=1
+          export CUDA_VISIBLE_DEVICES=-1
+          ollama="$work/ollama/bin/ollama"
+          HOME="$work/model-home" "$ollama" serve > "$work/ollama.log" 2>&1 &
+          model_pid=$!
+          trap 'kill "$model_pid" 2>/dev/null || true; wait "$model_pid" || true' EXIT
+          curl --fail --silent --show-error --retry-connrefused --retry 10 --retry-delay 1 \
+            "http://$OLLAMA_HOST/api/version" | tee receipts/ollama-version.json
+          HOME="$work/model-home" "$ollama" pull nomic-embed-text
+          curl --fail --silent --show-error "http://$OLLAMA_HOST/api/tags" > receipts/ollama-tags.json
+          shasum -a 256 scripts/verify_corpus_upgrade.py .github/fixtures/verify_mcp_ubuntu.py \
+            > receipts/SHA256SUMS.scripts
+          timeout 300 "$work/rc/bin/python" scripts/verify_corpus_upgrade.py \
+            --legacy-python "$work/legacy/bin/python" \
+            --candidate-python "$work/rc/bin/python" \
+            --ollama-url "http://$OLLAMA_HOST" --scratch "$work/proof" \
+            | tee receipts/upgrade.json
+          timeout 140 "$work/rc/bin/python" .github/fixtures/verify_mcp_ubuntu.py \
+            "$work/legacy/bin/python" "$work/rc/bin/python" "http://$OLLAMA_HOST" "$work/proof" \
+            | tee receipts/mcp.json
+
+      - name: Retain fixture receipts
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: fidelis-ubuntu-rc2
+          path: receipts/
+          retention-days: 14
