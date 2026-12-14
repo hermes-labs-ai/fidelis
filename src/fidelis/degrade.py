@@ -511,7 +511,11 @@ def safe_add(
                 if actual["reason"] == "backend_write_failed" and not audit.actions:
                     raise OSError("backend writes did not persist")
                 return actual
-        extracted = _usable_extracted_memories(result)
+        if audit is None:
+            extracted = _usable_extracted_memories(result)
+        else:
+            extracted = [action["memory"] for action in audit.actions
+                         if action["event"] != "DELETE" and action["memory"].strip()]
         if audit is not None and audit.actions and not extracted:
             return {"status": "applied", "extracted": [], "actions": audit.actions}
         if not extracted:
@@ -668,7 +672,7 @@ def _replay_budgeted(memory, user_id: str, budget) -> dict:
                         actual = None
                 else:
                     actual = outcome(audit, result)
-                if actual is None and not audit.actions and not _usable_extracted_memories(result):
+                if actual is None and not audit.actions:
                     # Extraction made no change. Commit the verbatim decision
                     # before using the source slot, so a retry cannot extract
                     # again after the canonical write starts.

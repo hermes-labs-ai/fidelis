@@ -486,6 +486,24 @@ def test_delete_only_extraction_does_not_store_raw_input(tmp_path, monkeypatch):
     assert memory.vector_store.rows == {}
 
 
+@pytest.mark.parametrize("replay", [False, True])
+def test_unknown_extraction_envelope_does_not_acknowledge_unwritten_facts(tmp_path, monkeypatch, replay):
+    memory = memory_for(tmp_path, 1)
+    text = "Synthetic original source survives unverifiable extraction."
+    monkeypatch.setattr(type(memory), "add", lambda *args, **kwargs: {
+        "results": [{"id": "present-in-model-response-only", "memory": "Synthetic unverified claim"}],
+    })
+    if replay:
+        receipt, _ = queued_source(memory, text, kind="add")
+        result = degrade.replay_queue(memory, "agent")
+        assert result["replayed_verbatim"] == result["replayed"] == 1
+    else:
+        result = degrade.safe_add(memory, text, "agent", kind="add")
+        receipt = result["id"]
+        assert result["degraded"] == "verbatim-fallback-empty-extraction"
+    assert {rid: row["data"] for rid, row in memory.vector_store.rows.items()} == {receipt: text}
+
+
 @pytest.mark.parametrize("state", ["match", "absent", "unknown"])
 def test_interrupted_extraction_attempt_readback(tmp_path, state, monkeypatch):
     memory = memory_for(tmp_path, 2)
