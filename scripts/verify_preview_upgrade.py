@@ -159,7 +159,7 @@ def main():
     parser.add_argument("--prior-python", required=True, type=Path)
     parser.add_argument("--prior-version", choices=PRIOR_VERSIONS, default=PRIOR_VERSIONS[0])
     parser.add_argument("--candidate-python", required=True, type=Path)
-    parser.add_argument("--candidate-version", default="0.3.0")
+    parser.add_argument("--candidate-version", default="0.3.0rc2")
     parser.add_argument("--ollama-url", required=True)
     parser.add_argument("--scratch", required=True, type=Path)
     args = parser.parse_args()

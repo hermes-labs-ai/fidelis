@@ -268,7 +268,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--legacy-python", required=True)
     parser.add_argument("--candidate-python", required=True)
-    parser.add_argument("--candidate-version", default="0.3.0")
+    parser.add_argument("--candidate-version", default="0.3.0rc2")
     parser.add_argument("--ollama-url", required=True)
     parser.add_argument("--scratch", required=True, type=Path)
     args = parser.parse_args()
