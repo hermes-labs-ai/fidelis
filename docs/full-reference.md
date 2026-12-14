@@ -38,18 +38,20 @@ letter from `$FIDELIS_QUEUE_DIR/dead` (default `~/.cogito/queue/dead`) without
 calling the model again. If the file is missing or mismatched, recovery fails.
 The original dead letter remains in place. Never replay it again after success.
 
-The command serializes writers sharing a home and scopes new checkpoints to
-the server URL and configured user. Verify the running server uses that user.
-Use distinct homes for different stores behind the same URL. When an older
-acknowledgement lacks a destination, check the original notes, mode, store
-and queue. Use `--adopt-legacy` only if the matching files and verbatim chunks
-were already accepted here. Other chunks may still be sent. Use
-`--resend-legacy` to permit repeat submission instead. Both retain old entries.
-`--force` rescans unchanged files and still skips acknowledged items. Unchanged
-files adopted from older versions always skip because individual fact receipts
-may be unavailable. Retry an unchanged
-batch to send unconfirmed items. A crash before checkpoint save, a lost
-response or a different curation result can still cause duplicate writes.
+Live imports require a matching Fidelis server that reports its persistent store
+identity, collection and configured namespace. Checkpoints follow that
+destination when the port changes or the same store is restored. A new store on
+the old port has its own checkpoints. When restoring an earlier snapshot, use the
+queue and checkpoint files saved at that snapshot.
+
+Older acknowledgements can be unscoped or tied to the server URL. Verify the
+destination, original notes, mode and queue. Use `--adopt-legacy` only after
+confirming the matching files or chunks were accepted by the selected store.
+Use `--resend-legacy` to permit repeat submission. For an older queued receipt,
+confirm failed replay and use the original URL and namespace with
+`--adopt-legacy --retry-queued ID`. This selects one receipt. `--force` rescans
+unchanged files and skips acknowledged items. Unchanged files adopted from
+older versions skip as a unit.
 
 ## Record model
 

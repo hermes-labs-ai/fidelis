@@ -1,12 +1,19 @@
 """Exercise the importer's HTTP response handling without touching a live store."""
 
+import hashlib
 import io
 import json
 import sys
+from urllib.error import HTTPError
 
 import pytest
 
 from fidelis import cli, seed
+from fidelis.budget import seed_destination
+
+
+def scope(url):
+    return hashlib.sha256(url.encode()).hexdigest()
 
 
 @pytest.fixture
@@ -14,7 +21,7 @@ def batch(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     file = tmp_path / "notes.md"
     file.write_text("An isolated batch")
-    monkeypatch.setattr(seed, "_check_server", lambda url: 0)
+    monkeypatch.setattr(seed, "_check_server", lambda url: (scope(url), "agent"))
     monkeypatch.setattr(seed, "_chunks_from_file", lambda path: ["First item", "Second item"])
     replies, sent = [], []
 
@@ -106,9 +113,9 @@ def test_overlapping_imports_share_acknowledgements(batch, monkeypatch):
     def ready(url):
         if entered.is_set():
             waiting.set()
-        return 0
+        return scope(url), "agent"
 
-    def write(url, text, *, use_add):
+    def write(url, text, *, use_add, destination):
         sent.append(text)
         entered.set()
         assert waiting.wait(5)
@@ -235,14 +242,21 @@ def test_curated_retry_needs_exact_local_dead_letter(batch, monkeypatch, capsys)
     monkeypatch.setenv("FIDELIS_QUEUE_DIR", str(dead.parent))
     monkeypatch.setattr(seed, "_chunks_from_file", lambda path: ["First item"])
     cfg = {"user_id": "alice", "filter_endpoint": "http://127.0.0.1:9/private", "filter_token": "synthetic"}
+    owner = "a" * 64
+    destination = seed_destination(owner, "alice")
+    monkeypatch.setattr(seed, "_check_server", lambda url: (
+        destination if url == "http://127.0.0.1:1" else scope(url), "alice",
+    ))
     monkeypatch.setattr(seed, "_curate", lambda *args: ["original fact"])
     replies.append({"status": "queued", "id": "q1"})
     assert seed.seed([file], url, cfg)["queued"] == 1
     monkeypatch.setattr(seed, "_curate", lambda *args: pytest.fail("repeated curation"))
     letter = dead / "123-q1.json"
-    record = {"id": "q1", "user_id": "alice", "kind": "store", "text": "original fact"}
+    record = {"id": "q1", "user_id": "alice", "kind": "store", "text": "original fact",
+              "_budget_owner": owner}
     assert seed.seed([file], url, cfg, retry_queued="q1")["errors"] == 1
-    for edit in [{"user_id": "other"}, {"kind": "add"}, {"id": "q2"}, {"text": "changed fact"}]:
+    for edit in [{"user_id": "other"}, {"kind": "add"}, {"id": "q2"}, {"text": "changed fact"},
+                 {"_budget_owner": "b" * 64}, {"status": "partial"}]:
         letter.write_text(json.dumps({**record, **edit}))
         assert seed.seed([file], url, cfg, retry_queued="q1")["errors"] == 1
     letter.write_text(json.dumps(record))
@@ -282,3 +296,109 @@ def test_force_preserves_file_only_adoption(batch, monkeypatch, use_add):
     assert seed.seed(**args)["facts_written"] == 2
     assert seed.seed(**args, force=True)["facts_written"] == 0
     assert sent == ["First item", "Second item"]
+
+
+@pytest.mark.parametrize("unsupported", [True, False])
+def test_unverified_backend_cannot_skip_or_receive_writes(tmp_path, monkeypatch, capsys, unsupported):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    file = tmp_path / "notes.md"
+    file.write_text("An isolated batch.")
+    url = "http://127.0.0.1:1"
+    old_key = seed._hash_text(json.dumps([url, "agent"])) + f":{file}"
+    checkpoint = {old_key: "adopted:" + seed._file_hash(file)}
+    seed._write_checkpoint(seed._state_path(), checkpoint)
+    def legacy_server(request, timeout):
+        assert request == url + "/seed-destination"
+        if unsupported:
+            raise HTTPError(request, 404, "missing endpoint", {}, None)
+        return io.BytesIO(b'{"status":"ok"}')
+
+    monkeypatch.setattr(seed.urllib.request, "urlopen", legacy_server)
+    result = seed.seed([file], url)
+    assert result["errors"] == 1 and result["files_skipped"] == 0
+    diagnostic = "matching Fidelis server" if unsupported else "invalid seed destination"
+    assert diagnostic in capsys.readouterr().err
+    assert seed._load_state() == checkpoint
+
+
+@pytest.mark.parametrize("adopt", [False, True])
+def test_old_url_checkpoint_requires_explicit_migration(batch, adopt, capsys):
+    file, replies, sent = batch
+    url = "http://127.0.0.1:1"
+    old_scope = seed._hash_text(json.dumps([url, "agent"]))
+    prior_file = f"{old_scope}:{file}"
+    seed._write_checkpoint(seed._state_path(), {prior_file: "adopted:" + seed._file_hash(file)})
+    seed._write_checkpoint(seed._chunk_state_path(), [f"{old_scope}:{seed._hash_text('First item')}"])
+    held = seed.seed([file], url)
+    assert held["errors"] == 1 and held["files_skipped"] == 0 and not sent
+    assert "no verified store identity" in capsys.readouterr().err
+    if adopt:
+        assert seed.seed([file], url, adopt_legacy=True)["files_skipped"] == 1
+        assert seed.seed([file], url, force=True)["files_skipped"] == 1
+        assert not sent
+    else:
+        replies.extend({"status": "stored", "id": item} for item in ("one", "two"))
+        assert seed.seed([file], url, resend_legacy=True)["facts_written"] == 2
+        assert sent == ["First item", "Second item"]
+    assert prior_file in seed._load_state()
+
+
+def test_retrying_one_url_scoped_receipt_requires_adoption(batch, capsys):
+    file, replies, sent = batch
+    url = "http://127.0.0.1:1"
+    old_scope = seed._hash_text(json.dumps([url, "agent"]))
+    key = f"{old_scope}:{seed._hash_text('Second item')}"
+    old_receipt = f"queued:{key}:legacy-receipt"
+    files = {f"{old_scope}:{file}": seed._file_hash(file)}
+    seed._write_checkpoint(seed._state_path(), files)
+    seed._write_checkpoint(seed._chunk_state_path(), [key, old_receipt])
+    assert seed.seed([file], url, retry_queued="legacy-receipt")["errors"] == 1
+    assert not sent and "--adopt-legacy" in capsys.readouterr().err
+    replies.append({"status": "stored", "id": "rescued"})
+    retry = seed.seed([file], url, retry_queued="legacy-receipt", adopt_legacy=True)
+    assert retry["facts_written"] == 1 and retry["errors"] == 0
+    assert sent == ["Second item"]
+    assert old_receipt not in seed._load_chunk_state()
+    assert seed._load_state() == files
+
+
+def test_restart_between_acknowledgements_keeps_the_confirmed_item(batch):
+    file, replies, sent = batch
+    url = "http://127.0.0.1:1"
+    replies.extend([{"status": "stored", "id": "first"}, HTTPError(url, 409, "changed", {}, None)])
+    first = seed.seed([file], url)
+    assert first["facts_written"] == first["errors"] == 1
+    replies.append({"status": "stored", "id": "second"})
+    retry = seed.seed([file], url)
+    assert retry["facts_written"] == 1 and retry["errors"] == 0
+    assert sent == ["First item", "Second item", "Second item"]
+
+
+def test_url_scoped_curated_recovery_uses_exact_retained_fact(batch, monkeypatch):
+    file, replies, sent = batch
+    url = "http://127.0.0.1:1"
+    owner = "8" * 64
+    monkeypatch.setattr(seed, "_check_server", lambda _: (seed_destination(owner, "agent"), "agent"))
+    monkeypatch.setattr(seed, "_curate", lambda *args: pytest.fail("legacy recovery repeated curation"))
+    fact = "Recorded synthetic curvature was seven degrees."
+    old_scope = seed._hash_text(json.dumps([url, "agent"]))
+    old_file = f"{old_scope}:{file}"
+    old_key = "curated:" + seed._hash_text(json.dumps([old_file, seed._file_hash(file), 2, fact]))
+    old_receipt = f"queued:{old_key}:q1"
+    files = {old_file: seed._file_hash(file)}
+    seed._write_checkpoint(seed._state_path(), files)
+    seed._write_checkpoint(seed._chunk_state_path(), [old_key, old_receipt])
+    dead = file.parent / "queue" / "dead"
+    dead.mkdir(parents=True)
+    monkeypatch.setenv("FIDELIS_QUEUE_DIR", str(dead.parent))
+    letter = dead / "123-q1.json"
+    letter.write_text(json.dumps({
+        "id": "q1", "user_id": "agent", "kind": "store", "text": fact, "_budget_owner": owner,
+    }))
+    assert seed.seed([file], url, retry_queued="q1")["errors"] == 1
+    assert not sent
+    replies.append({"status": "stored", "id": "new-fact"})
+    assert seed.seed([file], url, retry_queued="q1", adopt_legacy=True)["facts_written"] == 1
+    assert old_receipt not in seed._load_chunk_state()
+    assert seed._load_state() == files
+    assert sent == [fact]

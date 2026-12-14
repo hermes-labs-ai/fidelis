@@ -780,8 +780,8 @@ def main():
     recovery.add_argument("--adopt-legacy", action="store_true",
                           help="Trust older acknowledgements for this verified destination")
     recovery.add_argument("--resend-legacy", action="store_true",
-                        help="Allow resending notes whose old checkpoints lack a server URL")
-    recovery.add_argument("--retry-queued", metavar="ID",
+                        help="Allow resending notes whose old checkpoints lack a store identity")
+    p_seed.add_argument("--retry-queued", metavar="ID",
                         help="Resubmit one receipt only after confirming replay failed")
     p_seed.add_argument("--verbose", "-v", action="store_true")
     p_seed.add_argument("--delay", type=int, default=0, help="ms between /store calls (default: 0)")
