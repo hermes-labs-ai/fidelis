@@ -14,6 +14,7 @@ from __future__ import annotations
 import ast
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -103,7 +104,10 @@ def gate_repo(tmp_path):
     return root
 
 
-def _run_step(root: Path, *, python3: str, launcher_python: str | None, files: list[str]):
+def _run_step(
+    root: Path, *, python3: str, launcher_python: str | None, files: list[str],
+    wrapper: str | None = None,
+):
     """Spawn the diff-check step as ``hermes-gate fast`` does, with PATH pinned."""
     bin_dir = root.parent / "bin"
     bin_dir.mkdir(exist_ok=True)
@@ -111,7 +115,10 @@ def _run_step(root: Path, *, python3: str, launcher_python: str | None, files: l
     (bin_dir / "python3").symlink_to(python3)
     launcher = bin_dir / "hermes-gate"
     launcher.unlink(missing_ok=True)
-    if launcher_python is not None:
+    if wrapper is not None:
+        launcher.write_text(wrapper)
+        launcher.chmod(0o755)
+    elif launcher_python is not None:
         # A literal space ends the interpreter token in a Unix shebang.
         # Keep the selected interpreter on the pinned PATH under a single name.
         if any(char.isspace() for char in launcher_python):
@@ -125,7 +132,7 @@ def _run_step(root: Path, *, python3: str, launcher_python: str | None, files: l
     # launcher of the host must not leak into a case that says there is none.
     git_dir = os.path.dirname(shutil.which("git") or "/usr/bin/git")
     path = os.pathsep.join([str(bin_dir), git_dir, "/usr/bin", "/bin"])
-    assert shutil.which("hermes-gate", path=path) == (str(launcher) if launcher_python else None)
+    assert shutil.which("hermes-gate", path=path) == (str(launcher) if launcher_python or wrapper else None)
     env = dict(os.environ, PATH=path)
     argv = [part for step in _diff_check_argv() for part in (files if step == "{files}" else [step])]
     return subprocess.run(argv, cwd=root, env=env, capture_output=True, text=True, check=False)
@@ -183,4 +190,42 @@ def test_diff_check_step_names_the_gap_when_no_launcher_can_help(gate_repo):
     assert result.returncode == 1
     assert "needs 3.11+" in result.stderr
     assert "no hermes-gate launcher" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_diff_check_borrows_uv_shell_launcher_python(gate_repo):
+    old, new = _old_python(), _new_python()
+    if old is None or new is None:
+        pytest.skip("needs one Python below 3.11 and one at or above it")
+
+    interpreter = gate_repo.parent / "Gate tools" / "bin" / "python"
+    interpreter.parent.mkdir(parents=True)
+    interpreter.symlink_to(new)
+    wrapper = (
+        "#!/bin/sh\n"
+        f"'''exec' {shlex.quote(str(interpreter))} \"$0\" \"$@\"\n"
+        "' '''\n"
+        "raise SystemExit('the launcher itself must never run')\n"
+    )
+    for name in ("dirty.txt", "clean.txt"):
+        result = _run_step(
+            gate_repo, python3=old, launcher_python=None, files=[name], wrapper=wrapper,
+        )
+        if name == "dirty.txt":
+            assert result.returncode != 0 and "trailing whitespace" in result.stdout, result
+        else:
+            assert result.returncode == 0, result
+
+
+@pytest.mark.parametrize("line", ["echo hello", "'''exec' 'unterminated", "'''exec' /bin/sh \"$0\" \"$@\""])
+def test_diff_check_rejects_unknown_shell_launchers(gate_repo, line):
+    old = _old_python()
+    if old is None:
+        pytest.skip("no Python below 3.11 on this host")
+    result = _run_step(
+        gate_repo, python3=old, launcher_python=None, files=["clean.txt"],
+        wrapper=f"#!/bin/sh\n{line}\n' '''\n",
+    )
+    assert result.returncode == 1
+    assert "needs 3.11+" in result.stderr
     assert "Traceback" not in result.stderr

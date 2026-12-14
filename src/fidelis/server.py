@@ -46,16 +46,15 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import contextvars
 import json
 import logging
 import math
 import time
 import os
-import sqlite3
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 
 from fidelis import __version__
 from fidelis.browse import get_record, recent_records, store_stats
@@ -78,7 +77,6 @@ from fidelis.cogito_hermeneutics import (
 )
 from fidelis.config import load, mem0_config
 from fidelis.degrade import (
-    _embed_bounded,
     configure_temporal,
     dead_count,
     queued_count,
@@ -87,6 +85,7 @@ from fidelis.degrade import (
     safe_add,
     temporal_index,
 )
+from fidelis.embedding_windows import configure_ollama_embeddings
 from fidelis.evidence_status import (
     SCHEMA_VERSION as EVIDENCE_SCHEMA_VERSION,
     build_evidence_envelope,
@@ -98,6 +97,15 @@ from fidelis.inquiry import (
     MAX_PASSES,
     POLICY_SCHEMA_VERSION,
     run_inquiry,
+)
+from fidelis.passage_index import (
+    DenseCoverage,
+    configure_passage_index,
+    dense_coverage,
+    dense_search,
+    matched_fields,
+    note_dense_status,
+    passage_index,
 )
 from fidelis.recall import recall as do_recall
 from fidelis.recall_b import recall_b as do_recall_b
@@ -122,7 +130,7 @@ from fidelis.supersession import (
     mark_ephemera,
     mark_superseded,
 )
-from fidelis.temporal import format_instant
+from fidelis.temporal import format_instant, visible_as_of
 from fidelis.temporal_recall import carry_payload, overfetch, parse_as_of, temporal_view
 
 logger = logging.getLogger("cogito.server")
@@ -143,6 +151,29 @@ def _hit_id(hit) -> dict:
 def _temporal_request(data: dict):
     """(as_of, historical) from a recall body. ValueError on a bad ``as_of``."""
     return parse_as_of(data.get("as_of")), bool(data.get("historical", False))
+
+
+def request_visibility(cfg: dict, as_of, *, include_ephemera: bool = False):
+    """Apply visibility before dense candidate limits for the canonical parent."""
+    def accept(payload):
+        return visible_as_of(payload, as_of) and (
+            include_ephemera or bool(filter_ephemera([{"text": payload["data"]}], cfg))
+        )
+
+    return accept
+
+
+def _historical_embedding_coverage(memory, cfg: dict, user_id: str) -> str:
+    index = passage_index(memory)
+    if index is not None and cfg.get("store_path"):
+        from fidelis.embedding_backfill import historical_embedding_coverage
+
+        return historical_embedding_coverage(cfg["store_path"], index, user_id)
+    return "legacy_unverified"
+
+
+def _dense_response_fields(memory, coverage) -> dict:
+    return {"retrieval_coverage": coverage.public()} if passage_index(memory) is not None else {}
 
 _MAX_STORE_METADATA_BYTES = 16_384
 _MAX_RELATION_DECLARATIONS = 16
@@ -346,6 +377,17 @@ class _BoundedThreadingHTTPServer(ThreadingHTTPServer):
         finally:
             self._inflight.release()
 
+    def has_active_requests(self) -> bool:
+        """Check worker leases after the accept loop has stopped."""
+        acquired = 0
+        try:
+            while acquired < self._MAX_INFLIGHT and self._inflight.acquire(blocking=False):
+                acquired += 1
+            return acquired != self._MAX_INFLIGHT
+        finally:
+            if acquired:
+                self._inflight.release(acquired)
+
 
 class MemoryHolder:
     """Thread-safe, once-only, retry-on-failure lazy initializer for the mem0
@@ -457,6 +499,15 @@ def _boot(cfg: dict) -> object:
 
     m = Memory.from_config(mem0_config(cfg))
     _bound_ollama_timeouts(m)
+    store = getattr(m, "vector_store", None)
+    if store is None:
+        return m
+
+    from mem0.vector_stores.chroma import ChromaDB
+
+    if isinstance(store, ChromaDB):
+        configure_ollama_embeddings(m.embedding_model)
+        configure_passage_index(m)
     return m
 
 
@@ -480,53 +531,36 @@ def _bound_ollama_timeouts(memory: object, secs: float = 10.0) -> None:
             inner.timeout = httpx.Timeout(secs)
 
 
-def _chroma_index_lag(cfg: dict) -> int | None:
-    """Uncompacted WAL backlog for the configured collection's vector segment.
-
-    /health's "queued" only counts fidelis's own degrade queue (Ollama-down
-    fallback) and stayed 0 on 2026-07-22 while 100+ writes sat in chroma's
-    embeddings_queue awaiting the vector segment's threshold flush. Those
-    writes are already searchable — chroma serves WAL entries alongside the
-    HNSW segment, and that day's "fresh-write lag" traced to ranking, not
-    index visibility — so index_lag measures compaction debt, not a search
-    gap. Reads chroma's sqlite read-only: counts cfg["collection"]'s own WAL
-    rows (topic carries the collection id) past its VECTOR segment's applied
-    watermark. Both sides must be collection-filtered — a global MAX(seq_id)
-    minuend charges this collection for any later write to a sibling
-    collection, and reported the full ~103k WAL for a collection with no
-    watermark row. A missing watermark row means nothing applied yet: all of
-    the collection's queued rows count. None = unreadable store or unknown
-    collection (never fails the health check over it).
-    """
+def _chroma_index_lag(memory: object) -> int | None:
+    """Return native pending indexing operations when the backend exposes them."""
     try:
-        db = Path(cfg["store_path"]).expanduser() / "chroma.sqlite3"
-        if not db.exists():
-            return None
-        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=1.0)
-        try:
-            coll = con.execute(
-                "SELECT id FROM collections WHERE name = ?", (cfg["collection"],)
-            ).fetchone()
-            if coll is None:
-                return None
-            row = con.execute(
-                "SELECT COUNT(*) FROM embeddings_queue q"
-                " WHERE q.topic LIKE '%' || ?"
-                "   AND q.seq_id > COALESCE((SELECT m.seq_id FROM max_seq_id m"
-                "        JOIN segments s ON CAST(m.segment_id AS TEXT) = s.id"
-                "        WHERE s.scope = 'VECTOR' AND s.collection = ?), 0)",
-                (coll[0], coll[0]),
-            ).fetchone()
-            return int(row[0]) if row else None
-        finally:
-            con.close()
+        collection = memory.vector_store.collection
+        pending = collection.get_indexing_status().num_unindexed_ops
+        return pending if type(pending) is int and pending >= 0 else None
+    except (AttributeError, NotImplementedError):
+        # Local Chroma does not currently expose this optional metric.
+        return None
     except Exception:
-        logger.debug("health: chroma index-lag probe failed", exc_info=True)
+        logger.debug("health: Chroma index-lag probe failed", exc_info=True)
         return None
 
 
-def _run_cogito_hermeneutics(memory: object, cfg: dict, data: dict) -> dict:
+def _run_cogito_hermeneutics(
+    memory: object, cfg: dict, data: dict, *, as_of=None, historical: bool = False,
+) -> dict:
     """Run the integrated V0.4 read layer without corpus mutation."""
+    with dense_coverage(
+        request_visibility(cfg, as_of, include_ephemera=True),
+        historical_index=_historical_embedding_coverage(memory, cfg, cfg["user_id"]),
+    ) as coverage:
+        return _select_cogito_evidence(
+            memory, cfg, data, as_of=as_of, historical=historical, coverage=coverage,
+        )
+
+
+def _select_cogito_evidence(
+    memory: object, cfg: dict, data: dict, *, as_of, historical: bool, coverage: DenseCoverage,
+) -> dict:
     text = str(data.get("text") or "")
     limit = max(1, min(int(data.get("limit", 5)), 50))
     automatic = bool(data.get("automatic", True))
@@ -577,6 +611,36 @@ def _run_cogito_hermeneutics(memory: object, cfg: dict, data: dict) -> dict:
             return result
 
     def _finalize(result: dict) -> dict:
+        records = result.get("records", [])
+        if records:
+            records = temporal_view(
+                records, memory=memory, index=temporal_index(), as_of=as_of,
+                historical=historical or plan.mode == "timeline",
+            )
+            result["memories"] = result["records"] = records
+            result["shown_count"] = len(records)
+            if not records:
+                result["retrieval_status"] = "no_supported_result_in_bounded_window"
+        outcome = coverage.public()
+        result["retrieval_coverage"] = outcome
+        if not records and outcome["candidate_search"] == "candidate_budget_exhausted":
+            result["retrieval_status"] = "incomplete_evidence"
+        if source_health and source_health[0]["state"] == "healthy" and (
+            outcome["failed_probes"]
+            or outcome["rerank"] in {"failed", "partial"}
+            or outcome["canonical_embedding"] == "incompatible"
+            or outcome["passage_search"] == "unavailable"
+            or outcome["sparse_search"] in {"failed", "incomplete"}
+        ):
+            source_health[0].update({
+                "state": "error" if outcome["query_coverage"] == "failed" else "degraded_fallback",
+                "failure_class": "DenseRetrievalIncomplete",
+                "authority_limitation": "Some planned evidence retrieval did not complete.",
+            })
+        if any(
+            item["state"] in {"error", "unavailable", "degraded_fallback"} for item in source_health
+        ):
+            result["retrieval_status"] = "degraded_evidence"
         traced = _with_trace(result)
         if not status_enabled:
             return traced
@@ -661,6 +725,7 @@ def _run_cogito_hermeneutics(memory: object, cfg: dict, data: dict) -> dict:
             **recall_kwargs,
         )
     except Exception as exc:
+        note_dense_status("failed")
         if trace is not None:
             trace.event(
                 "hybrid_retrieval",
@@ -696,6 +761,7 @@ def _run_cogito_hermeneutics(memory: object, cfg: dict, data: dict) -> dict:
                     candidate_count=len(candidates),
                 )
         except Exception as fallback_exc:
+            note_dense_status("failed")
             source_health[0] = {
                 "source": "atomic_memory",
                 "requested_path": "recall_hybrid",
@@ -780,6 +846,7 @@ def _run_cogito_hermeneutics(memory: object, cfg: dict, data: dict) -> dict:
             )
             method = f"{method}|refined_once:{second_method}"
         except Exception as exc:
+            note_dense_status("failed")
             logger.warning(
                 "[fidelis] bounded refinement failed: %s",
                 type(exc).__name__,
@@ -834,6 +901,12 @@ def _run_cogito_hermeneutics(memory: object, cfg: dict, data: dict) -> dict:
                 source_kind="codex_task_history",
             )
 
+    if as_of is not None:
+        candidates = [
+            candidate for candidate in candidates
+            if visible_as_of(candidate, as_of)
+            and visible_as_of(candidate.get("metadata"), as_of)
+        ]
     candidates = mark_ephemera(candidates, cfg)
     candidates = mark_superseded(candidates, cfg)
     final_query = refined_query or first_query
@@ -927,6 +1000,7 @@ def make_handler(memory: object, cfg: dict) -> type:
         "refresh_started_at": 0.0,
         "refresh_generation": 0,
     }
+    _index_lag_cache = {"value": None, "sampled_at": None, "running": False}
 
     def _search_canary() -> tuple[bool, str]:
         import time as _ct
@@ -934,12 +1008,11 @@ def make_handler(memory: object, cfg: dict) -> type:
         if now - _canary["ts"] < _CANARY_TTL_SECS:
             return _canary["ok"], _canary["err"]
         try:
-            qv = _embed_bounded(memory.embedding_model, "health canary", memory_action="search")  # type: ignore
-            memory.vector_store.search(  # type: ignore
-                query="health canary", vectors=[qv], top_k=1,
-                filters={"user_id": user_id},
+            search = dense_search(memory, "health canary", user_id, 1)
+            _canary.update(
+                ts=now, ok=not search.canonical_incompatible,
+                err="canonical_embedding_incompatible" if search.canonical_incompatible else "",
             )
-            _canary.update(ts=now, ok=True, err="")
         except Exception:
             logger.exception("health: canary search failed")
             _canary.update(ts=now, ok=False, err="search_failing")
@@ -1058,6 +1131,32 @@ def make_handler(memory: object, cfg: dict) -> type:
             )
         return result
 
+    def _refresh_index_lag() -> None:
+        pending = _chroma_index_lag(memory)
+        with _health_lock:
+            _index_lag_cache.update(value=pending, sampled_at=time.monotonic(), running=False)
+
+    def _cached_index_lag() -> int | None:
+        # The optional metric has its own single-flight worker. A backend
+        # blocked here cannot delay a response or invalidate readiness.
+        now = time.monotonic()
+        with _health_lock:
+            sampled_at = _index_lag_cache["sampled_at"]
+            if sampled_at is not None and now - sampled_at < _HEALTH_CACHE_TTL_SECS:
+                return _index_lag_cache["value"]
+            if _index_lag_cache["running"]:
+                return None
+            _index_lag_cache["running"] = True
+        try:
+            threading.Thread(
+                target=_refresh_index_lag, daemon=True, name="fidelis-index-lag",
+            ).start()
+        except RuntimeError:
+            with _health_lock:
+                _index_lag_cache.update(sampled_at=now, value=None, running=False)
+            logger.debug("health: could not start index-lag probe", exc_info=True)
+        return None
+
     class Handler(BaseHTTPRequestHandler):
         prime_health = staticmethod(_prime_health)
         invalidate_health_cache = staticmethod(_invalidate_health_cache)
@@ -1095,6 +1194,7 @@ def make_handler(memory: object, cfg: dict) -> type:
                     self._json({
                         "status": "degraded" if memory.last_error else "ok",
                         "count": -1, "queued": queued_count(),
+                        "index_lag": None,
                         "version": __version__, "store_loaded": False,
                         "calibrated": bool(cfg.get("vocab_map")),
                         "snapshot": _snapshot_path(cfg).exists(),
@@ -1131,7 +1231,7 @@ def make_handler(memory: object, cfg: dict) -> type:
                         "status": status,
                         "count": count,
                         "queued": queued_count(),
-                        "index_lag": _chroma_index_lag(cfg),
+                        "index_lag": _cached_index_lag(),
                         "probe_age_s": probe_age,
                         "probe_refreshing": refreshing,
                         "version": __version__,
@@ -1223,16 +1323,16 @@ def make_handler(memory: object, cfg: dict) -> type:
                     # Verified empirically — same query, when we go directly to
                     # vector_store.search, returns proper distances (the actual
                     # text-match record scores 0.5878 vs unrelated at 1.07+).
-                    qv = _embed_bounded(memory.embedding_model, text, memory_action="search")  # type: ignore
-                    # Over-fetch 4x so ephemera filtering (50.5% of the store,
-                    # measured 2026-07-18) doesn't starve the response.
-                    raw = memory.vector_store.search(  # type: ignore
-                        query=text, vectors=[qv], top_k=max(overfetch(limit, as_of) * 4, 20),
-                        filters={"user_id": user_id},
-                    )
+                    with dense_coverage(
+                        request_visibility(cfg, as_of),
+                        historical_index=_historical_embedding_coverage(memory, cfg, user_id),
+                    ) as coverage:
+                        raw = dense_search(
+                            memory, text, user_id, max(overfetch(limit, as_of) * 4, 20),
+                        ).hits
                     memories = [
                         {
-                            **_hit_id(r), **carry_payload(r.payload),
+                            **_hit_id(r), **carry_payload(r.payload), **matched_fields(r),
                             "text": (r.payload or {}).get("data", ""),
                             # mem0 2.x already returns a similarity, 1/(1+distance), in (0, 1];
                             # larger = closer. Clamp only; do not re-derive it from a distance.
@@ -1248,7 +1348,10 @@ def make_handler(memory: object, cfg: dict) -> type:
                         index=temporal_index(), as_of=as_of,
                         historical=historical, limit=limit,
                     )
-                    self._json({"memories": mark_superseded(memories, cfg)})
+                    self._json({
+                        "memories": mark_superseded(memories, cfg),
+                        **_dense_response_fields(memory, coverage),
+                    })
 
                 elif self.path == "/recall":
                     text = data.get("text", "")
@@ -1263,43 +1366,44 @@ def make_handler(memory: object, cfg: dict) -> type:
                         self._json({"error": f"invalid as_of: {e}"}, 400)
                         return
                     degraded = False
-                    _fut = _RECALL_POOL.submit(
-                        do_recall, memory, text,
-                        user_id=user_id, cfg=cfg, limit=overfetch(limit, as_of), since=since,
-                    )
-                    try:
-                        memories, method = _fut.result(timeout=_decompose_timeout)
-                    except concurrent.futures.TimeoutError:
-                        # Decompose pipeline timed out — fall back to vector-only single query.
-                        # Bypass mem0.Memory.search wrapper (broken score_and_rank in 2.0.0
-                        # returns score=1.0 for all results); call vector_store.search directly.
-                        logger.warning(
-                            "[fidelis] /recall decompose timeout (>%ss) for query '%s'; returning vector-only fallback",
-                            _decompose_timeout, text[:50],
+                    with dense_coverage(
+                        request_visibility(cfg, as_of),
+                        historical_index=_historical_embedding_coverage(memory, cfg, user_id),
+                    ) as coverage:
+                        _fut = _RECALL_POOL.submit(
+                            contextvars.copy_context().run, do_recall, memory, text,
+                            user_id=user_id, cfg=cfg, limit=overfetch(limit, as_of), since=since,
                         )
-                        qv = memory.embedding_model.embed(text, memory_action="search")
-                        raw = memory.vector_store.search(
-                            query=text, vectors=[qv], top_k=overfetch(limit, as_of),
-                            filters={"user_id": user_id},
-                        )
-                        memories = [
-                            {
-                                **_hit_id(r), **carry_payload(r.payload),
-                                "text": (r.payload or {}).get("data", ""),
-                                "score": round(max(0.0, min(1.0, r.score or 0.0)), 3),
-                            }
-                            for r in raw
-                            if (r.payload or {}).get("data")
-                        ]
-                        method = "vector-only-fallback"
-                        degraded = True
+                        try:
+                            memories, method = _fut.result(timeout=_decompose_timeout)
+                        except concurrent.futures.TimeoutError:
+                            logger.warning(
+                                "[fidelis] /recall decompose timed out after %ss; "
+                                "returning vector-only fallback", _decompose_timeout,
+                            )
+                            note_dense_status("failed")
+                            raw = dense_search(memory, text, user_id, overfetch(limit, as_of)).hits
+                            memories = [
+                                {
+                                    **_hit_id(r), **carry_payload(r.payload), **matched_fields(r),
+                                    "text": (r.payload or {}).get("data", ""),
+                                    "score": round(max(0.0, min(1.0, r.score or 0.0)), 3),
+                                }
+                                for r in raw
+                                if (r.payload or {}).get("data")
+                            ]
+                            method = "vector-only-fallback"
+                            degraded = True
                     print(f"[cogito] /recall '{text[:50]}' → {len(memories)} results ({method})", flush=True)
                     memories = temporal_view(
                         filter_ephemera(memories, cfg), memory=memory,
                         index=temporal_index(), as_of=as_of,
                         historical=historical, limit=limit,
                     )
-                    resp: dict = {"memories": mark_superseded(memories, cfg), "method": method}
+                    resp: dict = {
+                        "memories": mark_superseded(memories, cfg), "method": method,
+                        **_dense_response_fields(memory, coverage),
+                    }
                     if degraded:
                         resp["degraded"] = True
                     self._json(resp)
@@ -1310,13 +1414,20 @@ def make_handler(memory: object, cfg: dict) -> type:
                         self._json({"memories": [], "method": "empty_query"})
                         return
                     limit = int(data.get("limit", cfg.get("recall_limit", 50)))
-                    memories, method = do_recall_b(
-                        memory, text, user_id=user_id, cfg=cfg,
-                        limit=limit,
-                    )
+                    with dense_coverage(
+                        request_visibility(cfg, None),
+                        historical_index=_historical_embedding_coverage(memory, cfg, user_id),
+                    ) as coverage:
+                        memories, method = do_recall_b(
+                            memory, text, user_id=user_id, cfg=cfg,
+                            limit=limit,
+                        )
                     memories = filter_ephemera(memories, cfg)
                     print(f"[cogito] /recall_b '{text[:50]}' → {len(memories)} results ({method})", flush=True)
-                    self._json({"memories": mark_superseded(memories, cfg), "method": method})
+                    self._json({
+                        "memories": mark_superseded(memories, cfg), "method": method,
+                        **_dense_response_fields(memory, coverage),
+                    })
 
                 elif self.path in ("/orient", "/cogito-hermeneutics"):
                     text = str(data.get("text") or "")
@@ -1328,17 +1439,9 @@ def make_handler(memory: object, cfg: dict) -> type:
                     except ValueError as e:
                         self._json({"error": f"invalid as_of: {e}"}, 400)
                         return
-                    result = _run_cogito_hermeneutics(memory, cfg, data)
-                    if isinstance(result.get("memories"), list):
-                        # Timeline plans own their chronological order; every
-                        # other mode gets current-first within the relevant set.
-                        timeline = (result.get("plan") or {}).get("mode") == "timeline"
-                        result["memories"] = temporal_view(
-                            result["memories"], memory=memory,
-                            index=temporal_index(), as_of=as_of,
-                            historical=historical or timeline,
-                        )
-                        result["shown_count"] = len(result["memories"])
+                    result = _run_cogito_hermeneutics(
+                        memory, cfg, data, as_of=as_of, historical=historical,
+                    )
                     print(
                         f"[fidelis] /orient '{text[:50]}' mode={result['plan']['mode']} "
                         f"→ {result['shown_count']} results ({result['method']})",
@@ -1400,15 +1503,18 @@ def make_handler(memory: object, cfg: dict) -> type:
                         records = mark_superseded(records, cfg)
                         return records, retrieval_method
 
-                    result = run_inquiry(
-                        memory,
-                        cfg,
-                        query,
-                        policy=policy,
-                        include_trace=include_trace,
-                        overrides=overrides,
-                        retriever=inquiry_retriever,
-                    )
+                    with dense_coverage(
+                        historical_index=_historical_embedding_coverage(memory, cfg, user_id),
+                    ):
+                        result = run_inquiry(
+                            memory,
+                            cfg,
+                            query,
+                            policy=policy,
+                            include_trace=include_trace,
+                            overrides=overrides,
+                            retriever=inquiry_retriever,
+                        )
                     print(
                         f"[fidelis] /inquire '{query[:50]}' "
                         f"operation={result['ask']['operation']} "
@@ -1427,9 +1533,9 @@ def make_handler(memory: object, cfg: dict) -> type:
                     if not text or len(text.strip()) < 3:
                         self._json({"memories": [], "method": "empty_query"})
                         return
-                    limit = int(data.get("limit", cfg.get("recall_limit", 50)))
-                    tier = data.get("tier", "zero_llm")
                     top_k = int(data.get("top_k", 5))
+                    limit = int(data.get("limit", max(cfg.get("recall_limit", 50), top_k)))
+                    tier = data.get("tier", "zero_llm")
                     if tier not in ("zero_llm", "filter", "flagship"):
                         self._json({"error": f"invalid tier: {tier}"}, 400)
                         return
@@ -1439,17 +1545,25 @@ def make_handler(memory: object, cfg: dict) -> type:
                         self._json({"error": f"invalid as_of: {e}"}, 400)
                         return
                     # Over-fetch 3x for the ephemera filter, trim back to top_k.
-                    memories, method = do_recall_hybrid(
-                        memory, text, user_id=user_id, cfg=cfg,
-                        limit=limit, tier=tier, top_k=max(overfetch(top_k, as_of) * 3, 15),
-                    )
+                    with dense_coverage(
+                        request_visibility(cfg, as_of),
+                        historical_index=_historical_embedding_coverage(memory, cfg, user_id),
+                    ) as coverage:
+                        memories, method = do_recall_hybrid(
+                            memory, text, user_id=user_id, cfg=cfg,
+                            limit=limit, tier=tier, top_k=max(overfetch(top_k, as_of) * 3, 15),
+                            temporal_limit=top_k,
+                        )
                     memories = temporal_view(
                         filter_ephemera(memories, cfg), memory=memory,
                         index=temporal_index(), as_of=as_of,
-                        historical=historical, limit=top_k,
+                        historical=historical, limit=min(limit, top_k),
                     )
                     print(f"[cogito] /recall_hybrid '{text[:50]}' tier={tier} → {len(memories)} results ({method})", flush=True)
-                    self._json({"memories": mark_superseded(memories, cfg), "method": method})
+                    self._json({
+                        "memories": mark_superseded(memories, cfg), "method": method,
+                        **_dense_response_fields(memory, coverage),
+                    })
 
                 elif self.path == "/store":
                     # Verbatim write — agent decides content, no extraction LLM.
@@ -1548,6 +1662,8 @@ def make_handler(memory: object, cfg: dict) -> type:
                             # writes as successful extraction.
                             resp["degraded"] = result["degraded"]
                             resp["id"] = result.get("id")
+                        if "embedding_coverage" in result:
+                            resp["embedding_coverage"] = result["embedding_coverage"]
                         self._json(resp)
 
                 elif self.path == "/get":
@@ -1632,6 +1748,27 @@ def main():
     if args.port:
         cfg["port"] = args.port
 
+    if os.name != "posix":
+        _serve(cfg, args.host)
+        return
+
+    from fidelis.store_lease import StoreBusyError, store_lease
+
+    keep_lease = threading.Event()
+    try:
+        with store_lease(
+            cfg["store_path"], exclusive=True, create=True, retain_until_exit=keep_lease.is_set,
+        ) as store_path:
+            _serve({**cfg, "store_path": str(store_path)}, args.host, keep_lease=keep_lease)
+    except StoreBusyError as exc:
+        parser.exit(
+            1, f"fidelis-server: {exc}\n"
+            "Connect clients to the running server, finish offline maintenance, "
+            "or set COGITO_STORE_PATH to a separate store directory.\n",
+        )
+
+
+def _serve(cfg: dict, host: str, *, keep_lease: threading.Event | None = None) -> None:
     src = cfg.get("_config_file", "defaults + env")
     print(f"[cogito] Starting server v{__version__} (config: {src})", flush=True)
 
@@ -1693,19 +1830,14 @@ def main():
                 sleep_s = min(sleep_s * 2, MAX)
             stop_event.wait(sleep_s)
     replay_thread = threading.Thread(target=_replay_loop, daemon=True, name="fidelis-replay")
-    replay_thread.start()
 
     port = cfg["port"]
     handler = make_handler(memory, cfg)
-    httpd = _BoundedThreadingHTTPServer((args.host, port), handler)
+    httpd = _BoundedThreadingHTTPServer((host, port), handler)
 
-    # Graceful-shutdown signal handlers. SIGTERM is what launchd/systemd send
-    # on `launchctl bootout` or `systemctl stop`; SIGINT is Ctrl-C. We must
-    # call httpd.shutdown() (which returns once the serve loop has cleanly
-    # finished any in-flight requests) and then close the chromadb client so
-    # its SQLite WAL is checkpointed to disk. Without this, a hard OS reboot
-    # mid-write can leave the store in an inconsistent state — exactly the
-    # data-integrity hazard a memory product cannot afford.
+    # SIGTERM from a service manager and SIGINT from the terminal stop the
+    # accept loop. Store ownership continues while existing handlers or
+    # native Chroma cleanup can still use it.
     import signal
     _shutdown_done = threading.Event()
 
@@ -1719,35 +1851,30 @@ def main():
         # called from the same thread as serve_forever (deadlocks). Spawn it.
         threading.Thread(target=httpd.shutdown, daemon=True).start()
 
-    signal.signal(signal.SIGTERM, _shutdown)
-    signal.signal(signal.SIGINT, _shutdown)
-
-    print(f"[fidelis] Listening on {args.host}:{port}", flush=True)
     try:
+        signal.signal(signal.SIGTERM, _shutdown)
+        signal.signal(signal.SIGINT, _shutdown)
+        replay_thread.start()
+        print(f"[fidelis] Listening on {host}:{port}", flush=True)
         httpd.serve_forever()
     finally:
-        # Always-runs cleanup, even on unhandled exceptions. Closes the
-        # underlying chromadb client (and its SQLite handle) so any pending
-        # WAL frames are checkpointed before process exit.
+        # Stop accepting requests and give queue replay its shutdown window.
         stop_event.set()
-        replay_thread.join(timeout=5)
+        if replay_thread.ident is not None:
+            replay_thread.join(timeout=5)
         try:
             httpd.server_close()
         except Exception as e:  # noqa: silent — best-effort socket close
             logger.debug("httpd.server_close() raised: %s", e)
-        try:
-            # Only touch vector_store if Memory was actually constructed —
-            # a server that shuts down before ever handling a memory-backed
-            # request (e.g. the registry inspector's health-only probe) has
-            # nothing to checkpoint.
-            if memory.ready:
-                active_memory = memory.get()
-                client = getattr(active_memory.vector_store, "client", None)
-                if client is not None and hasattr(client, "_admin_client"):
-                    # chromadb PersistentClient — let GC trigger __del__ checkpoint
-                    pass
-        except Exception as e:  # noqa: silent — chromadb internals may shift across versions; fall back to GC
-            logger.debug("chromadb close hook raised: %s", e)
+        if keep_lease is not None and (
+            memory.ready
+            or memory.last_error is not None
+            or replay_thread.is_alive()
+            or httpd.has_active_requests()
+        ):
+            # A boot attempt may have opened Chroma even if setup failed.
+            # Keep the lease through native teardown and any daemon workers.
+            keep_lease.set()
         print("[fidelis] Stopped cleanly.", flush=True)
 
 

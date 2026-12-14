@@ -21,14 +21,15 @@ import math
 import re
 import time
 import urllib.request
-from typing import Any
+from typing import Any, NamedTuple
 
+from fidelis.embedding_windows import EmbeddingWindowLimit, Window, _initial_spans, configured_windows
+from fidelis.evidence_status import _exact_text_spans
+from fidelis.passage_index import dense_search, matched_fields, matched_text, note_dense_status
 from fidelis.relation_envelope import (
     relation_envelopes_enabled,
     visible_payload_metadata,
 )
-
-from fidelis.degrade import _embed_bounded
 
 
 # Words that don't contribute to retrieval; stripped before sub-query generation.
@@ -53,6 +54,11 @@ _MIN_TOKEN_LEN = 4
 
 # Max number of sub-queries to issue against the vector store.
 MAX_SUBQUERIES = 8
+_MAX_PARENT_SPANS = 2 * MAX_SUBQUERIES
+_MAX_RERANK_WINDOWS = 512
+_MAX_RERANK_PAIRS = 4_096
+_MAX_PARENT_WINDOWS = _MAX_RERANK_WINDOWS // 2
+_MAX_RECOVERY_PARENTS = 32
 
 # RRF constant — k=60 is empirically stable across retrieval tasks.
 _RRF_K = 60
@@ -184,31 +190,58 @@ def _build_subqueries(
     return result[:MAX_SUBQUERIES], expanded
 
 
-def _rrf_merge(
-    runs: list[list[dict]],
-    limit: int,
-) -> list[dict]:
-    """
-    Reciprocal Rank Fusion over multiple ranked lists.
+def _merge_probe_evidence(observations: list[dict]) -> dict:
+    """Keep exact evidence tied to the first canonical text for a parent."""
+    candidate = dict(observations[0])
+    text = candidate["text"]
+    spans: dict[tuple[int, int], dict] = {}
+    invalid_span = False
+    for item in observations:
+        if item["text"] != text:
+            continue
+        if (
+            candidate.get("score_source") == "lexical"
+            and not item.get("score_source") and "score" in item
+        ):
+            candidate["score"] = item["score"]
+            candidate.pop("score_source")
+        matched = item.get("matched_spans")
+        if not matched:
+            continue
+        exact = _exact_text_spans(item, text)
+        invalid_span |= not exact or len(exact) != len(matched)
+        for span in exact:
+            position = span["start"], span["end"]
+            if position not in spans or span.get("source") == "lexical":
+                spans[position] = span
 
-    Each run is a list of {"text": str, "score": float} ordered best-first.
-    Returns a unified list ordered by RRF score, deduplicated by text.
-    """
+    ordered = sorted(spans.values(), key=lambda span: span.get("source") != "lexical")
+    if ordered:
+        candidate["matched_spans"] = ordered[:_MAX_PARENT_SPANS]
+    else:
+        candidate.pop("matched_spans", None)
+    if invalid_span:
+        candidate["rerank_status"] = "invalid_span"
+        candidate["score_source"] = "admission"
+    elif len(ordered) > _MAX_PARENT_SPANS:
+        candidate["rerank_status"] = "evidence_budget"
+    return candidate
+
+
+def _rrf_merge(runs: list[list[dict]], limit: int) -> list[dict]:
+    """Fuse independent runs by stable parent ID, with exact text as fallback."""
     scores: dict[str, float] = {}
-    canonical: dict[str, dict] = {}
-
+    observations: dict[str, list[dict]] = {}
     for run in runs:
         for rank, item in enumerate(run, 1):
-            text = item.get("text", "")
-            if not text:
+            if not item.get("text"):
                 continue
             key = _candidate_key(item)
             scores[key] = scores.get(key, 0.0) + 1.0 / (_RRF_K + rank)
-            if key not in canonical:
-                canonical[key] = item
+            observations.setdefault(key, []).append(item)
 
-    merged = sorted(canonical.values(), key=lambda x: scores[_candidate_key(x)], reverse=True)
-    return merged[:limit]
+    keys = sorted(scores, key=scores.__getitem__, reverse=True)[:limit]
+    return [_merge_probe_evidence(observations[key]) for key in keys]
 
 
 def _candidate_key(item: dict) -> str:
@@ -245,66 +278,166 @@ def _cosine_sim(a: list[float], b: list[float]) -> float:
     return dot / (norm_a * norm_b)
 
 
+class _RerankEvidence(NamedTuple):
+    slot: int
+    texts: list[str]
+    windows: int
+
+
+def _window_count(texts: list[str]) -> int:
+    return sum(1 for text in texts for _ in _initial_spans(text))
+
+
+def _document_budget(query_windows: int) -> int:
+    return min(_MAX_RERANK_WINDOWS - query_windows, _MAX_RERANK_PAIRS // query_windows)
+
+
+def _parent_window_budget(document_budget: int) -> int:
+    return min(_MAX_PARENT_WINDOWS, max(1, document_budget // 2))
+
+
+def _admit_evidence(
+    candidates: list[dict], query_window_count: int,
+) -> list[_RerankEvidence]:
+    remaining = _document_budget(query_window_count)
+    per_parent = _parent_window_budget(remaining)
+    admitted = []
+    for slot, candidate in enumerate(candidates):
+        if candidate.get("rerank_status"):
+            continue
+        texts = [span["text"] for span in candidate.get("matched_spans", [])] or [candidate["text"]]
+        needed = _window_count(texts)
+        if needed <= min(remaining, per_parent):
+            admitted.append(_RerankEvidence(slot, texts, needed))
+            remaining -= needed
+    return admitted
+
+
+def _best_cosine(query_windows: list[Window], groups: list[list[Window]]) -> float:
+    dimensions = len(query_windows[0].vector)
+    if any(len(window.vector) != dimensions for group in groups for window in group):
+        raise ValueError("Query and document embedding dimensions differ")
+    return max(
+        _cosine_sim(q.vector, doc.vector)
+        for q in query_windows for group in groups for doc in group
+    )
+
+
+def _recover_cosines(windows, query: str, admitted: list[_RerankEvidence]) -> dict[int, float]:
+    """Reuse one request-sized window budget on smaller parents after a strict split."""
+    [query_windows] = windows.embed_many([query], max_windows=_MAX_RERANK_WINDOWS)
+    remaining = _document_budget(len(query_windows))
+    per_parent = _parent_window_budget(remaining)
+    scored = {}
+    smallest = sorted(admitted, key=lambda item: (item.windows, sum(map(len, item.texts))))
+    for item in smallest[:_MAX_RECOVERY_PARENTS]:
+        allowance = min(remaining, per_parent, max(8, item.windows * 4))
+        if allowance < 1:
+            break
+        try:
+            groups = windows.embed_many(item.texts, max_windows=allowance)
+        except EmbeddingWindowLimit:
+            remaining -= allowance
+            continue
+        remaining -= sum(map(len, groups))
+        scored[item.slot] = _best_cosine(query_windows, groups)
+    return scored
+
+
+def _strict_cosines(windows, query: str, candidates: list[dict]) -> dict[int, float]:
+    admitted = _admit_evidence(candidates, _window_count([query]))
+    if not admitted:
+        return {}
+    texts = [query, *(text for item in admitted for text in item.texts)]
+    try:
+        query_windows, *document_windows = windows.embed_many(texts, max_windows=_MAX_RERANK_WINDOWS)
+    except EmbeddingWindowLimit:
+        return _recover_cosines(windows, query, admitted)
+
+    # Ollama may split beyond the nominal estimates. Keep complete parent
+    # groups within the actual pair budget and retain the rest by admission.
+    remaining = _document_budget(len(query_windows))
+    per_parent = _parent_window_budget(remaining)
+    scored = {}
+    start = 0
+    for item in admitted:
+        end = start + len(item.texts)
+        groups = document_windows[start:end]
+        start = end
+        actual = sum(map(len, groups))
+        if actual <= min(remaining, per_parent):
+            scored[item.slot] = _best_cosine(query_windows, groups)
+            remaining -= actual
+    return scored
+
+
 def _cosine_rerank(
     query: str,
     candidates: list[dict],
     rrf_scores: dict[str, float],
     cfg: dict[str, Any],
-) -> tuple[list[dict], bool]:
-    """
-    Re-rank candidates by blending RRF score with cosine similarity to original query.
-
-    Returns (reranked_list, was_filtered) where was_filtered=True if score floor
-    triggered and the list is empty.
-    """
+    *,
+    windows=None,
+) -> tuple[list[dict], bool, str]:
+    """Blend bounded cosine scores and retain admission evidence for unscored parents."""
     if not candidates:
-        return [], False
+        return [], False, ""
 
-    # Batch embed: query + all candidate texts in one call
-    texts = [query] + [c["text"] for c in candidates]
-    vecs = _batch_embed(texts, cfg)
-    if vecs is None:
-        # Embedding failed — fall back to RRF order
-        return candidates, False
+    outcome = ""
+    if windows is None:
+        slots = [i for i, candidate in enumerate(candidates) if not candidate.get("rerank_status")]
+        vecs = _batch_embed([query] + [matched_text(candidates[i]) for i in slots], cfg)
+        if vecs is None and len(slots) == len(candidates):
+            return candidates, False, ""
+        cosines = {i: _cosine_sim(vecs[0], vector) for i, vector in zip(slots, vecs[1:])} if vecs else {}
+    else:
+        try:
+            cosines = _strict_cosines(windows, query, candidates)
+        except EmbeddingWindowLimit:
+            cosines = {}
+        except Exception:
+            cosines = {}
+            outcome = "rerank_failed"
 
-    query_vec = vecs[0]
-    candidate_vecs = vecs[1:]
+    if not outcome and len(cosines) < len(candidates):
+        outcome = f"rerank_partial:{len(cosines)}/{len(candidates)}"
+    if windows is not None or outcome:
+        note_dense_status(outcome.partition(":")[0] or "rerank_ok")
+    if not cosines:
+        fallback = [{"score_source": "admission", **c} for c in candidates]
+        return fallback, False, outcome
 
-    # Compute cosine similarity for each candidate
-    cosine_scores: list[float] = []
-    for cv in candidate_vecs:
-        cosine_scores.append(_cosine_sim(query_vec, cv))
+    # The floor is evidence about assessed parents only. It cannot reject an
+    # unscored parent or independently admitted exact lexical evidence.
+    top = max(cosines.values())
+    below_floor = (
+        top < _COSINE_FLOOR and top - sum(cosines.values()) / len(cosines) < _SCORE_GAP_MIN
+    )
+    rrf_max = max((rrf_scores.get(_candidate_key(c), 0.0) for c in candidates), default=0.0)
+    scored = []
+    for i, candidate in enumerate(candidates):
+        if i not in cosines:
+            continue
+        lexical = any(span.get("source") == "lexical" for span in candidate.get("matched_spans", []))
+        if below_floor and not lexical:
+            continue
+        rrf = rrf_scores.get(_candidate_key(candidate), 0.0) / rrf_max if rrf_max > 0 else 0.0
+        cosine = cosines[i]
+        rank_score = (1.0 - _COSINE_WEIGHT) * rrf + _COSINE_WEIGHT * cosine
+        item = {**candidate, "score": round(cosine, 4)}
+        item.pop("score_source", None)
+        scored.append((rank_score, item))
 
-    # Normalize RRF scores to [0, 1]
-    rrf_vals = [rrf_scores.get(_candidate_key(c), 0.0) for c in candidates]
-    rrf_max = max(rrf_vals) if rrf_vals else 1.0
-    rrf_norm = [v / rrf_max if rrf_max > 0 else 0.0 for v in rrf_vals]
-
-    # Blend: final = (1 - weight) * rrf_normalized + weight * cosine
-    w = _COSINE_WEIGHT
-    blended = [
-        (1.0 - w) * rrf_n + w * cos
-        for rrf_n, cos in zip(rrf_norm, cosine_scores)
-    ]
-
-    # Score floor gate: if top cosine is low AND no clear winner, return empty
-    top_cosine = max(cosine_scores) if cosine_scores else 0.0
-    mean_cosine = sum(cosine_scores) / len(cosine_scores) if cosine_scores else 0.0
-    score_gap = top_cosine - mean_cosine
-    if top_cosine < _COSINE_FLOOR and score_gap < _SCORE_GAP_MIN:
-        return [], True
-
-    # Sort candidates by blended score descending
-    paired = list(zip(candidates, blended, cosine_scores))
-    paired.sort(key=lambda x: x[1], reverse=True)
-
-    reranked = []
-    for cand, blend_score, cos_score in paired:
-        cand = dict(cand)  # copy
-        cand["score"] = round(cos_score, 4)
-        reranked.append(cand)
-
-    return reranked, False
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    reranked = iter(item for _, item in scored)
+    ranked = []
+    for i, candidate in enumerate(candidates):
+        item = (
+            next(reranked, None) if i in cosines else {"score_source": "admission", **candidate}
+        )
+        if item is not None:
+            ranked.append(item)
+    return ranked, not ranked, outcome
 
 
 def _pool_search(
@@ -339,13 +472,9 @@ def _pool_search(
     """
     started = time.perf_counter()
     try:
-        qv = _embed_bounded(memory.embedding_model, query, memory_action="search")
-        raw = memory.vector_store.search(
-            query=query, vectors=[qv], top_k=top_k,
-            filters={"user_id": user_id},
-        )
+        search = dense_search(memory, query, user_id, top_k)
         results = []
-        for r in raw or []:
+        for r in search.hits or []:
             payload = dict(r.payload or {})
             text = payload.get("data", "")
             if not text:
@@ -359,6 +488,7 @@ def _pool_search(
             results.append({
                 "memory": text,
                 "id": str(record_id) if record_id else None,
+                **matched_fields(r),
                 "metadata": visible_payload_metadata(
                     payload,
                     enabled=relation_envelopes_enabled(),
@@ -389,7 +519,7 @@ def _pool_search(
                 )
             except Exception:
                 pass
-        return {"results": []}
+        return {"results": [], "retrieval_status": "failed"}
     if trace is not None:
         try:
             trace.event(
@@ -406,7 +536,10 @@ def _pool_search(
             )
         except Exception:
             pass
-    return {"results": results}
+    return {
+        "results": results,
+        "retrieval_status": "candidate_budget_exhausted" if search.limited else "ok",
+    }
 
 
 def recall_b(
@@ -423,7 +556,10 @@ def recall_b(
     method:   "decompose_N" or "decompose_N_v" (v = vocab expansion applied)
     """
     limit = limit or cfg.get("recall_limit", 50)
-    per_query_limit = min(limit, 20)  # per-sub-query cap; RRF widens coverage
+    windows = configured_windows(memory)
+    per_query_limit = min(limit, 256 if windows is not None else 20)
+    if windows is not None and per_query_limit < limit:
+        note_dense_status("candidate_budget_exhausted")
     vocab_map: dict[str, list[str]] = cfg.get("vocab_map", {})
 
     subqueries, expanded = _build_subqueries(query, vocab_map if vocab_map else None)
@@ -446,7 +582,10 @@ def recall_b(
                 "text": r.get("memory", ""),
                 "score": round(r.get("score", 9999), 3),
             }
-            for key in ("id", "metadata", "source_pointer", "created_at", "recorded_at"):
+            for key in (
+                "id", "metadata", "source_pointer", "created_at", "recorded_at",
+                "matched_spans", "score_source",
+            ):
                 if r.get(key) is not None:
                     candidate[key] = r[key]
             candidates.append(candidate)
@@ -468,9 +607,16 @@ def recall_b(
                 rrf_scores[key] = rrf_scores.get(key, 0.0) + 1.0 / (_RRF_K + rank)
 
     # Cosine rerank against original query
-    reranked, filtered = _cosine_rerank(query, merged, rrf_scores, cfg)
+    if windows is None:
+        reranked, filtered, rerank_status = _cosine_rerank(query, merged, rrf_scores, cfg)
+    else:
+        reranked, filtered, rerank_status = _cosine_rerank(
+            query, merged, rrf_scores, cfg, windows=windows,
+        )
     if filtered:
         return [], f"below_threshold_{len(runs)}{suffix}"
 
     method = f"decompose_{len(runs)}{suffix}"
+    if rerank_status:
+        method += f"|{rerank_status}"
     return reranked[:limit], method

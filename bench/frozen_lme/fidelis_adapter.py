@@ -13,11 +13,14 @@ from importlib.util import find_spec
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import select
 import signal
 import socket
 import subprocess
+import sys
+from tempfile import TemporaryDirectory
 import threading
 from urllib.parse import urlsplit
 
@@ -100,30 +103,46 @@ def _verified_model(url: str, expected: str, name: str) -> dict:
     raise ValueError("the pinned local Ollama embedding model is unavailable")
 
 
+def _pinned_source(options: dict, resources: ExitStack) -> tuple[Path, str]:
+    if options.get("source"):
+        package = Path(options["source"]) / "fidelis"
+    else:
+        spec = find_spec("fidelis")
+        if spec is None or not spec.origin or Path(spec.origin).name != "__init__.py":
+            raise ValueError("expected an installed Fidelis source package")
+        package = Path(spec.origin).parent
+    projection = Path(resources.enter_context(
+        TemporaryDirectory(prefix="fidelis-eval-source-", dir=Path.cwd().parent)
+    ))
+    target = projection / "fidelis"
+    for path in package.rglob("*.py"):
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("Fidelis Python sources must be regular files")
+        copy = target / path.relative_to(package)
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        copy.write_bytes(path.read_bytes())
+    digest = source_tree_sha256(target)
+    if digest != options["source_sha256"]:
+        raise ValueError("Fidelis Python source digest differs from the frozen pin")
+    return projection, digest
+
+
 def _serve(config_path: str, listener_fd: str, ready_fd: str) -> None:
     """Serve actual product handlers in a clean interpreter and inherited listener."""
     with ExitStack() as resources:
         ready = resources.enter_context(os.fdopen(int(ready_fd), "w"))
         try:
             options = json.loads(Path(config_path).read_text())
-            source = options.get("source")
-            if source:
-                import sys
-
-                sys.path.insert(0, source)
+            if "fidelis" in sys.modules:
+                raise ValueError("Fidelis was imported before the frozen source was verified")
+            projection, actual_sha256 = _pinned_source(options, resources)
+            sys.path.insert(0, str(projection))
             import fidelis
 
-            package = Path(fidelis.__file__).resolve().parent
-            if source and package != Path(source) / "fidelis":
-                raise ValueError("Fidelis resolved outside the selected source directory")
-            actual_sha256 = source_tree_sha256(package)
-            if (
-                fidelis.__version__ != options["version"]
-                or actual_sha256 != options["source_sha256"]
-            ):
-                raise ValueError(
-                    "Fidelis version or Python source digest differs from the frozen pin"
-                )
+            if Path(fidelis.__file__).resolve().parent != projection / "fidelis":
+                raise ValueError("Fidelis resolved outside the frozen source projection")
+            if fidelis.__version__ != options["version"]:
+                raise ValueError("Fidelis version differs from the frozen pin")
 
             from fidelis import server
 
@@ -170,9 +189,14 @@ def _serve(config_path: str, listener_fd: str, ready_fd: str) -> None:
                 signal.SIGTERM, lambda *_: threading.Thread(target=httpd.shutdown).start()
             )
 
-            runtime = {"version": fidelis.__version__, "source_sha256": actual_sha256}
+            runtime = {
+                "version": fidelis.__version__,
+                "source_sha256": actual_sha256,
+                "python": platform.python_version(),
+            }
             runtime["dependencies"] = {
-                name: distribution_version(name) for name in ("mem0ai", "chromadb", "ollama")
+                name: distribution_version(name)
+                for name in ("mem0ai", "chromadb", "ollama", "filelock")
             }
             ready.write(json.dumps(runtime))
         except Exception as exc:
@@ -218,9 +242,9 @@ class FidelisAdapter:
         self._by_text: dict[str, list[tuple[str, str]]] = defaultdict(list)
         self._indexed = False
         self.query_diagnostics: dict[str, int] = {}
-        self._runtime = self._start()
+        self._runtime = self._start(config.get("runtime_identity"))
 
-    def _start(self) -> dict:
+    def _start(self, expected_runtime: dict | None) -> dict:
         options_file = self._state / "runtime.json"
         options_file.write_text(json.dumps(self._config))
         (self._state / "service.json").write_text("{}")
@@ -275,6 +299,8 @@ class FidelisAdapter:
             runtime = json.loads(response)
             if runtime.get("error"):
                 raise RuntimeError(runtime["error"])
+            if expected_runtime is not None and runtime != expected_runtime:
+                raise ValueError("Fidelis runtime differs from the frozen identity")
             return runtime
         except BaseException:
             self.close()

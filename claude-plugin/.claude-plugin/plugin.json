@@ -2,7 +2,7 @@
   "name": "fidelis",
   "displayName": "fidelis",
   "description": "Local agent memory with verbatim records, correction history, and time-aware recall. Provides fidelis_recall, fidelis_store, fidelis_correct, fidelis_get, fidelis_recent, and fidelis_health.",
-  "version": "0.3.0rc1",
+  "version": "0.3.0rc2",
   "author": {
     "name": "Hermes Labs",
     "email": "roli@hermes-labs.ai",

@@ -193,6 +193,36 @@ def test_recall_thorough_mode_hits_recall_hybrid(monkeypatch):
     assert calls[0][1]["tier"] == "zero_llm"
 
 
+@pytest.mark.parametrize("tool, args, maximum", [
+    ("fidelis_recall", {"query": "synthetic"}, 20),
+    ("fidelis_recall", {"query": "synthetic", "mode": "thorough"}, 20),
+    ("fidelis_recent", {}, 50),
+])
+def test_read_limits_match_schema_before_backend(monkeypatch, tool, args, maximum):
+    calls = []
+
+    def fake_post(path, payload, timeout=30.0):
+        calls.append(payload["limit"])
+        return {"memories": [], "records": []}
+
+    monkeypatch.setattr(mcp_server, "_http_post", fake_post)
+
+    def call(limit):
+        return mcp_server._handle({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": tool, "arguments": {**args, "limit": limit}},
+        })["result"]
+
+    for limit in (0, -1, maximum + 1, True, False, 1.5, "2", None):
+        result = call(limit)
+        assert result["isError"] is True
+        assert "limit" in result["content"][0]["text"]
+    assert calls == []
+    for limit in (1, 2.0, maximum):
+        assert not call(limit).get("isError")
+    assert calls == [1, 2, maximum]
+
+
 def test_recall_invalid_mode_is_error(monkeypatch):
     result = mcp_server._tool_fidelis_recall({"query": "q", "mode": "medium"})
     assert isinstance(result, mcp_server._ToolError)
