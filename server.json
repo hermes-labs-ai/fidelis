@@ -8,13 +8,13 @@
     "url": "https://github.com/hermes-labs-ai/fidelis",
     "source": "github"
   },
-  "version": "0.2.1",
+  "version": "0.2.2",
   "packages": [
     {
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "fidelis-memory",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "runtimeHint": "uvx",
       "packageArguments": [
         {
@@ -28,14 +28,7 @@
       ],
       "transport": {
         "type": "stdio"
-      },
-      "environmentVariables": [
-        {
-          "name": "FIDELIS_PORT",
-          "description": "Port of the local fidelis-server process (default: 19420).",
-          "format": "number"
-        }
-      ]
+      }
     }
   ]
 }

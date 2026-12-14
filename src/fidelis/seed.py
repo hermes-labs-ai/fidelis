@@ -9,7 +9,7 @@ mem0 extraction prompt involved.
 Usage:
     cogito seed ~/memory/                          # seed all .md files
     cogito seed ~/memory/ ~/notes/sessions/        # multiple dirs
-    cogito seed ~/memory/ --dry-run                # show facts without writing
+    cogito seed ~/memory/ --dry-run                # count files and chunks locally
     cogito seed ~/memory/ --force                  # re-seed even unchanged files
     cogito seed ~/memory/ --glob "*.md"            # filter by pattern
     cogito seed ~/memory/ --add                    # use /add (mem0 extraction) instead
@@ -153,9 +153,7 @@ def _resolve_curation_endpoint(cfg: dict) -> tuple[str, str, str]:
 # ── state tracking ──────────────────────────────────────────────────────────
 
 def _state_path() -> Path:
-    p = Path.home() / ".cogito" / "seeded.json"
-    p.parent.mkdir(parents=True, exist_ok=True)
-    return p
+    return Path.home() / ".cogito" / "seeded.json"
 
 
 def _load_state() -> dict[str, str]:
@@ -169,7 +167,9 @@ def _load_state() -> dict[str, str]:
 
 
 def _save_state(state: dict[str, str]) -> None:
-    _state_path().write_text(json.dumps(state, indent=2))
+    p = _state_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(state, indent=2))
 
 
 def _file_hash(path: Path) -> str:
@@ -245,11 +245,11 @@ def seed(
     }
 
     # Curation endpoint
-    if not use_add:
+    if not dry_run and not use_add:
         endpoint, token, model = _resolve_curation_endpoint(cfg)
         timeout = cfg.get("filter_timeout_ms", 15000) / 1000
         if endpoint:
-            print(f"[fidelis seed] Curation model: {model} @ {endpoint}")
+            print(f"[fidelis seed] Curation model: {model}")
         else:
             print("[fidelis seed] No curation endpoint — falling back to /add (mem0 extraction)")
             use_add = True
@@ -277,8 +277,10 @@ def seed(
             print(f"Error: {e}", file=sys.stderr)
             sys.exit(1)
 
-    mode = "/add (mem0 extraction)" if use_add else "/store (agent-curated, verbatim)"
-    print(f"[cogito seed] {len(all_files)} file(s) — write path: {mode}\n")
+        mode = "/add (mem0 extraction)" if use_add else "/store (agent-curated, verbatim)"
+        print(f"[cogito seed] {len(all_files)} file(s) — write path: {mode}\n")
+    else:
+        print(f"[fidelis seed] Local preview of {len(all_files)} file(s). No model or server calls.")
 
     for path in all_files:
         file_key = str(path)
@@ -298,16 +300,16 @@ def seed(
         print(f"  [→] {path.name}  {len(chunks)} chunk(s)")
         stats["chunks_read"] += len(chunks)
 
+        if dry_run:
+            stats["files_processed"] += 1
+            continue
+
         file_facts = 0
         file_errors = 0
 
         for i, chunk in enumerate(chunks, 1):
             if use_add:
                 # Legacy: raw chunk → mem0 extraction → store
-                if dry_run:
-                    print(f"      [{i}/{len(chunks)}] DRY /add: {chunk[:80].replace(chr(10),' ')!r}")
-                    stats["facts_written"] += 1
-                    continue
                 try:
                     count, memories = _add(base_url, chunk)
                     file_facts += count
@@ -329,12 +331,6 @@ def seed(
                         print(f"      [{i}/{len(chunks)}] (no facts extracted)")
                     continue
 
-                if dry_run:
-                    for f in facts:
-                        print(f"      DRY: {f[:100]}")
-                    stats["facts_written"] += len(facts)
-                    continue
-
                 for fact in facts:
                     try:
                         _store(base_url, fact)
@@ -349,7 +345,7 @@ def seed(
                         file_errors += 1
                         stats["errors"] += 1
 
-        if not dry_run and file_errors == 0:
+        if file_errors == 0:
             state[file_key] = file_hash
 
         stats["files_processed"] += 1

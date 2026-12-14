@@ -264,7 +264,7 @@ def main():
     p_seed = sub.add_parser("seed", help="Bulk-seed store from markdown/text files")
     p_seed.add_argument("sources", nargs="+", help="Dirs or files to seed from")
     p_seed.add_argument("--glob", default="*.md", help="File pattern (default: *.md)")
-    p_seed.add_argument("--dry-run", action="store_true", help="Show what would be sent, don't write")
+    p_seed.add_argument("--dry-run", action="store_true", help="Count files and chunks locally without contacting a model or server")
     p_seed.add_argument("--force", action="store_true", help="Re-seed even unchanged files")
     p_seed.add_argument("--verbose", "-v", action="store_true")
     p_seed.add_argument("--delay", type=int, default=0, help="ms between /store calls (default: 0)")

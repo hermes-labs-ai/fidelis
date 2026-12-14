@@ -9,7 +9,7 @@
 Stop re-explaining context to your agent. fidelis returns your original notes verbatim through a local-first service. Your agent already calls an LLM to think; it should not need another one just to remember. Designed for developers. The default zero-LLM retrieval path does not send memory content to an LLM. The documented `fidelis init` service configuration also disables mem0 and Chroma telemetry. That can reduce third-party data exposure, but deployments still own their security and compliance assessment.
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
-[![Status: pre-release](https://img.shields.io/badge/status-pre--release-orange)](#known-limitations-v021)
+[![Status: pre-release](https://img.shields.io/badge/status-pre--release-orange)](#known-limitations-v022)
 [![CI](https://github.com/hermes-labs-ai/fidelis/actions/workflows/ci.yml/badge.svg)](https://github.com/hermes-labs-ai/fidelis/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/fidelis-memory)](https://pypi.org/project/fidelis-memory/)
 [![Official MCP Registry](https://img.shields.io/badge/MCP%20Registry-active-5b5bd6)](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.hermes-labs-ai%2Ffidelis-memory/versions/latest)
@@ -37,7 +37,7 @@ What fidelis is:
 
 Fidelis is deliberately narrower than a hosted memory platform. Check the
 [user-fit matrix](docs/user-fit.md) before installing: it names the workflows
-0.2.1 supports, the prerequisites it assumes, and the cases it does not yet
+0.2.2 supports, the prerequisites it assumes, and the cases it does not yet
 serve.
 
 ---
@@ -45,7 +45,7 @@ serve.
 ## Registries
 
 - [Official MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.hermes-labs-ai%2Ffidelis-memory/versions/latest) —
-  `io.github.hermes-labs-ai/fidelis-memory`. The 0.2.1 manifest must be published
+  `io.github.hermes-labs-ai/fidelis-memory`. The 0.2.2 manifest must be published
   separately after its package release.
 - [Glama MCP server directory](https://glama.ai/mcp/servers/hermes-labs-ai/fidelis) —
   independent third-party server listing.
@@ -70,7 +70,7 @@ brew install ollama && ollama serve &
 ollama pull nomic-embed-text
 
 # 1. install Fidelis Memory from PyPI
-python3 -m pip install "fidelis-memory==0.2.1"
+python3 -m pip install "fidelis-memory==0.2.2"
 fidelis init                  # background service (launchd / systemd)
 fidelis watch ~/notes         # auto-ingests markdown
 fidelis mcp install --client codex   # or omit for Claude Code
@@ -82,7 +82,7 @@ Verify the installed release and the local service before configuring a client:
 
 ```bash
 python3 -c 'import fidelis; print(fidelis.__version__)'
-# expected: 0.2.1
+# expected: 0.2.2
 fidelis health
 # expected prefix: status: ok  |  memories:
 ```
@@ -98,10 +98,10 @@ fidelis query 'amber heron'
 ```
 
 Using Gemini CLI? After the local prerequisites and `fidelis init`, install
-the native v0.2.1 extension directly:
+the native v0.2.2 extension directly:
 
 ```bash
-gemini extensions install https://github.com/hermes-labs-ai/fidelis --ref=v0.2.1
+gemini extensions install https://github.com/hermes-labs-ai/fidelis --ref=v0.2.2
 ```
 
 The extension launches the released MCP package through `uvx` and includes the
@@ -117,7 +117,7 @@ For the four-tool MCP server, use the distribution name directly with uvx.
 The existing `fidelis` console command still works.
 
 ```bash
-uvx fidelis-memory==0.2.1 mcp serve
+uvx fidelis-memory==0.2.2 mcp serve
 ```
 
 This starts the MCP stdio process; run `fidelis init` first when the local
@@ -336,12 +336,12 @@ gemini extensions list      # fidelis, with its GEMINI.md and MCP server
 gemini extensions uninstall fidelis
 ```
 
-The extension pins `fidelis-memory==0.2.1`; `gemini extensions update fidelis`
+The extension pins `fidelis-memory==0.2.2`; `gemini extensions update fidelis`
 follows the repository's tagged releases. The first launch lets `uvx` download
 the wheel and its dependencies. Gemini CLI 0.32.1 probes `gemini mcp list`
 with a fixed 5-second timeout that ignores the manifest's 60-second `timeout`,
 so that first launch can read *Disconnected*; run
-`uvx --from fidelis-memory==0.2.1 fidelis --help` once to warm the cache,
+`uvx --from fidelis-memory==0.2.2 fidelis --help` once to warm the cache,
 after which the row reads *Connected*. If you also register Fidelis with
 `gemini mcp add`, the `settings.json` entry takes precedence over the
 extension's, so the two do not conflict.
@@ -371,9 +371,9 @@ using retrieval or ingestion.
 
 ```bash
 python3 -m venv /tmp/fv && source /tmp/fv/bin/activate
-pip install "fidelis-memory==0.2.1"
+pip install "fidelis-memory==0.2.2"
 python3 -c 'import fidelis; print(fidelis.__version__)'
-# 0.2.1 — installs and imports fine, no Ollama needed for this step
+# 0.2.2 — installs and imports fine, no Ollama needed for this step
 
 COGITO_OLLAMA_URL=http://127.0.0.1:1 fidelis-server   # Ollama unreachable on purpose
 ```
@@ -442,7 +442,7 @@ After `fidelis init`:
 
 To stop: `fidelis init --uninstall`. To wipe: `rm -rf ~/.cogito ~/.fidelis`.
 
-## Known limitations (v0.2.1)
+## Known limitations (v0.2.2)
 
 MCP recall and query results show up to 300 characters per record. Check the
 original before relying on a qualification that may fall outside that excerpt.
@@ -474,7 +474,7 @@ fidelis is open-source under Apache-2.0. If your team has deployment requirement
 ## For technical users
 
 - [`docs/user-fit.md`](docs/user-fit.md) - supported users, prerequisites, and explicit non-fits
-- [`docs/releases/0.2.1.md`](docs/releases/0.2.1.md) - 0.2.1 release scope and release notes
+- [`docs/releases/0.2.2.md`](docs/releases/0.2.2.md) - 0.2.2 release scope and release notes
 - [`ROADMAP.md`](ROADMAP.md) - outcome gates beyond 0.2.0
 - [`docs/full-reference.md`](docs/full-reference.md) - full architecture, hybrid recall tiers, local server endpoints, troubleshooting
 - [`docs/scaffold.md`](docs/scaffold.md) - Fidelis Scaffold contract + drift-detection markers

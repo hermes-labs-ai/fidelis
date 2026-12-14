@@ -2,6 +2,14 @@
 
 # Unreleased
 
+## v0.2.2
+
+- Keep `fidelis seed --dry-run` local, including with `--add`. Preview filenames
+  and chunk counts without printing note contents or updating the checkpoint.
+  Normal seeding no longer prints the configured curation endpoint.
+- Omit the optional numeric port field from the registry manifest. The server
+  still accepts `FIDELIS_PORT` in its process environment.
+
 ## v0.2.1
 
 - Apply the current Apache-2.0 project license from #69 to this release.
