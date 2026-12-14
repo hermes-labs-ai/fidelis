@@ -97,8 +97,9 @@ def service(tmp_path, env):
                 child.wait(timeout=5)
 
 
-def test_admission_through_clients_outage_and_restart(tmp_path, monkeypatch, provider):
-    upstream, offline = provider
+@pytest.fixture
+def service_env(tmp_path, monkeypatch, provider):
+    upstream, _ = provider
     home = tmp_path / "home"
     home.mkdir()
     with socket.socket() as port:
@@ -125,7 +126,12 @@ def test_admission_through_clients_outage_and_restart(tmp_path, monkeypatch, pro
     env.pop("COGITO_SITE_PACKAGES", None)
     monkeypatch.setenv("FIDELIS_PORT", str(port_number))
     monkeypatch.setenv("HOME", str(home))
+    return env
 
+
+def test_admission_through_clients_outage_and_restart(tmp_path, monkeypatch, provider, service_env):
+    upstream, offline = provider
+    env = service_env
     baseline = "The first synthetic item confirms the orange valve designation."
     deferred = "The outage occurred while documenting a violet balancing valve."
     with service(tmp_path, env) as base:
@@ -217,3 +223,41 @@ def test_first_write_joins_admission_initialization_started_by_a_read(monkeypatc
             release.set()
         assert cold_read.result(timeout=2) is memory
         assert write.result(timeout=2) is budget
+
+
+def test_implicit_id_store_preserves_each_declared_source(tmp_path, provider, service_env):
+    _, offline = provider
+    env = {**service_env, "FIDELIS_MAX_RECORDS": "4"}
+    text = "The calibration target for the synthetic gauge is 24 V."
+    with service(tmp_path, env) as base:
+        requests = [{"text": text, "source": f"session:{name}"} for name in ("A", "B", "C", "D")]
+        _, first = request(base, "/store", requests[0])
+        assert first["status"] == "stored"
+        assert request(base, "/store", {"text": text})[1]["id"] == first["id"]
+        _, second = request(base, "/store", requests[1])
+        assert second["status"] == "stored" and second["id"] != first["id"]
+        assert request(base, "/store", requests[1])[1]["id"] == second["id"]
+        mcp = mcp_server._tool_store(requests[1])
+        assert not isinstance(mcp, mcp_server._ToolError) and second["id"] in mcp
+
+        offline.set()
+        _, deferred = request(base, "/store", requests[2])
+        assert deferred["status"] == "queued"
+        assert request(base, "/store", requests[2])[1]["id"] == deferred["id"]
+        assert request(base, "/store", requests[0])[1]["id"] == first["id"]
+        offline.clear()
+        assert request(base, "/replay")[1]["remaining"] == 0
+        for ack, expected in zip((first, second, deferred), requests):
+            _, record = request(base, "/get", {"id": ack["id"]})
+            assert record["text"] == text and record["source"] == expected["source"]
+        _, recalled = request(base, "/query", {"text": "calibration target", "limit": 5})
+        assert {row["id"] for row in recalled["memories"]} == {
+            ack["id"] for ack in (first, second, deferred)
+        }
+
+        _, correction = request(base, "/store", {**requests[0], "supersedes": [first["id"]]})
+        assert correction["status"] == "stored" and correction["supersedes"] == [first["id"]]
+        assert request(base, "/store", requests[0])[1]["id"] == correction["id"]
+        status, refusal = request(base, "/store", requests[3])
+        assert status == 422 and refusal["reason"] == "budget_exceeded"
+        assert request(base, "/stats")[1]["total"] == 4
