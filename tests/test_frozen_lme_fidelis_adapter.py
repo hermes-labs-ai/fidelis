@@ -1,11 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import fcntl
+import json
 import os
 from pathlib import Path
 import py_compile
+import signal
+import socket
+import subprocess
 import sys
 from textwrap import dedent
+from time import monotonic, sleep
 
 import pytest
 
@@ -96,6 +101,10 @@ def runtime(tmp_path, monkeypatch):
                         memory = holder.get()
                         if data["text"] == "old response":
                             hits = [{"text": item["text"]} for item in records]
+                        elif data["text"] == "fabricated text":
+                            hits = [{"text": "user: unrelated synthetic text"}]
+                        elif data["text"] == "unknown id":
+                            hits = [{**records[0], "id": "unknown"}]
                         else:
                             hits = records.copy()
                         if data["text"] == "generation check":
@@ -159,6 +168,7 @@ def test_native_routes_account_for_every_write_and_preserve_provenance(tmp_path,
         assert report.details["writes_confirmed"] == 2
         assert report.rejected_sessions == ("s2", "s3")
         assert report.details["ingestion_failures"] == {"http_422": 1, "queued": 1}
+        assert report.infrastructure_error == "1 write(s) queued without confirmation"
         known = [
             Hit("user: café ✨", ("s1",), "2023-01-02T03:04"),
             Hit("user: café ✨", ("s4",), "2024-01-02T03:04"),
@@ -170,6 +180,9 @@ def test_native_routes_account_for_every_write_and_preserve_provenance(tmp_path,
         ]
         with pytest.raises(RuntimeError, match="non-verbatim"):
             adapter.search("invalid span", "2024-02-29T03:04", 5)
+        for query in ("fabricated text", "unknown id"):
+            with pytest.raises(RuntimeError, match="outside the acknowledged corpus"):
+                adapter.search(query, "2024-02-29T03:04", 5)
     finally:
         adapter.close()
 
@@ -270,6 +283,46 @@ def test_worker_holds_the_native_store_lease_until_it_shuts_down(tmp_path, runti
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     finally:
         os.close(fd)
+
+
+def test_worker_stops_and_releases_lease_when_harness_exits(tmp_path, runtime):
+    state = tmp_path / "case"
+    state.mkdir()
+    harness = dedent("""
+        import json
+        import os
+        from pathlib import Path
+        import sys
+        from urllib.parse import urlsplit
+        from bench.frozen_lme import fidelis_adapter
+
+        fidelis_adapter._verified_model = (
+            lambda url, digest, name: {"name": name, "digest": digest}
+        )
+        adapter = fidelis_adapter.create(Path(sys.argv[1]), json.loads(sys.argv[2]))
+        print(adapter._process.pid, urlsplit(adapter._url).port, flush=True)
+        os._exit(0)
+    """)
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", harness, str(state), json.dumps(runtime)],
+        check=True, capture_output=True, text=True, timeout=15,
+    )
+    pid, port = map(int, result.stdout.split())
+    deadline = monotonic() + 5
+    try:
+        while list(tmp_path.glob("fidelis-eval-source-*")) and monotonic() < deadline:
+            sleep(0.02)
+        assert not list(tmp_path.glob("fidelis-eval-source-*"))
+        with pytest.raises(ConnectionRefusedError):
+            socket.create_connection(("127.0.0.1", port), timeout=1).close()
+        fd = os.open(state / "store", os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(fd)
+    finally:
+        if list(tmp_path.glob("fidelis-eval-source-*")):
+            os.kill(pid, signal.SIGKILL)
 
 
 def test_same_chunks_and_opt_in_span_payload(tmp_path, runtime):

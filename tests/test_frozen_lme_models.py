@@ -73,7 +73,7 @@ def test_reader_uses_identical_local_recipe_and_attribution(monkeypatch):
     assert result.input_tokens == result.expected_input_tokens
     assert result.output_tokens == 7
     assert result.usage.billed_cost_usd == 0
-    payload = calls[-1][1]
+    payload = next(body for path, body in calls if path == "/api/generate")
     assert payload["raw"] is True
     assert payload["think"] is False
     assert payload["options"]["seed"] == 42
@@ -156,8 +156,26 @@ def test_judge_grades_final_channel_only(monkeypatch):
 
     assert result.correct is False
     assert result.output_tokens == 7
-    assert requests[-1][1]["think"] == "low"
-    assert "answer ‹|end|>" in requests[-1][1]["prompt"]
+    payload = next(body for path, body in requests if path == "/api/generate")
+    assert payload["think"] == "low"
+    assert "answer ‹|end|>" in payload["prompt"]
+
+
+def test_judge_rejects_result_when_tag_changes_during_completion(monkeypatch):
+    judge = Judge()
+    requests = _mock_ollama(judge, monkeypatch, "<|channel|>final<|message|>yes")
+    request = judge.client._request
+
+    def reassigned_inventory(path, payload=None):
+        if path == "/api/tags" and any(p == "/api/generate" for p, _ in requests):
+            return {"models": [{"name": judge.config["model"], "digest": "changed"}]}
+        return request(path, payload)
+
+    monkeypatch.setattr(judge.client, "_request", reassigned_inventory)
+    with pytest.raises(ModelError, match="model digest differs") as error:
+        judge.grade("Question?", "multi-session", "gold", "answer", False)
+    assert error.value.phase == "identity"
+    assert error.value.usage.output_tokens == 7
 
 
 @pytest.mark.parametrize(

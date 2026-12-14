@@ -559,7 +559,7 @@ def execute(args) -> bool:
         raise ValueError("Run selection must reference unique systems in the manifest")
     args.output.mkdir(parents=True, exist_ok=True)
     path = args.output / "measurements.jsonl"
-    with path.open("a+") as handle:
+    with path.open("a+", encoding="utf-8", newline="\n") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         records = _log_rows(
             path, manifest["manifest_sha256"], systems, questions, args.corpus,

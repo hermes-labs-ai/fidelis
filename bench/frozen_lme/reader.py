@@ -193,7 +193,6 @@ class _LocalOllama:
         assert origin.hostname is not None
         self.host = origin.hostname
         self.port = origin.port or 80
-        self._identity: dict[str, str] | None = None
 
     def _request(self, path: str, payload: dict | None = None) -> dict[str, Any]:
         connection = http.client.HTTPConnection(
@@ -236,16 +235,14 @@ class _LocalOllama:
         ]
         if len(matches) != 1 or matches[0].get("digest") != self.config["digest"]:
             raise ModelError("identity", "Ollama model digest differs from the benchmark pin")
-        self._identity = {
+        return {
             "ollama_version": version,
             "model": self.config["model"],
             "digest": self.config["digest"],
         }
-        return dict(self._identity)
 
     def complete(self, prompt: str, *, schema: dict | None = None) -> tuple[str, ModelUsage]:
-        if self._identity is None:
-            self.verify()
+        self.verify()
         payload = {
             "prompt": prompt,
             "raw": True,
@@ -274,6 +271,10 @@ class _LocalOllama:
             prompt_eval_duration_ns=_nonnegative_int(result.get("prompt_eval_duration")),
             eval_duration_ns=_nonnegative_int(result.get("eval_duration")),
         )
+        try:
+            self.verify()
+        except ModelError as error:
+            raise ModelError(error.phase, error.detail, usage) from None
         if result.get("model") != self.config["model"]:
             raise ModelError("response", "response model differs from pin", usage)
         if result.get("done") is not True or result.get("done_reason") != "stop":
