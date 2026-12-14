@@ -475,6 +475,60 @@ def test_queued_empty_extraction_can_use_its_reserved_slot(tmp_path):
     assert memory._fidelis_budget.retained(memory.vector_store) == 1
 
 
+def test_queued_extraction_retries_after_fallback_embedding_outage(tmp_path):
+    fact = "The synthetic gauge accepts a 24 V supply."
+    memory = memory_for(tmp_path, 2, actions=[{"event": "ADD", "text": fact}])
+    text = "Synthetic commissioning notes contain a gauge specification."
+    memory.embedding_model.fail = True
+    ack = degrade.safe_add(memory, text, "agent", kind="add")
+    assert ack["status"] == "queued"
+    source, = degrade._queue_dir().glob("*.json")
+
+    failed = degrade.replay_queue(memory, "agent")
+
+    assert failed["failed"] == failed["remaining"] == 1
+    record = json.loads(source.read_text())
+    assert record["id"] == ack["id"] and record["kind"] == "add"
+    assert "original_kind" not in record and not memory.vector_store.rows
+
+    memory.embedding_model.fail = False
+    replayed = degrade.replay_queue(memory, "agent")
+
+    assert replayed["replayed"] == 1 and replayed["replayed_verbatim"] == 0
+    assert not source.exists()
+    assert [row["data"] for row in memory.vector_store.rows.values()] == [fact]
+
+
+def test_queued_verbatim_decision_survives_failed_canonical_insert(tmp_path, monkeypatch):
+    memory = memory_for(tmp_path, 1)
+    text = "Synthetic input chosen for verbatim fallback."
+    record_id, source = queued_source(memory, text, kind="add")
+    memory.llm.actions = []
+    decisions_at_insert = []
+
+    def fail_insert(**kwargs):
+        record = json.loads(source.read_text())
+        decisions_at_insert.append((record["kind"], record.get("original_kind")))
+        raise OSError("synthetic Chroma outage after embedding")
+
+    with monkeypatch.context() as outage:
+        outage.setattr(memory.vector_store, "insert", fail_insert)
+        failed = degrade.replay_queue(memory, "agent")
+
+    assert failed["failed"] == failed["remaining"] == 1
+    assert json.loads(source.read_text())["last_error"] == "OSError"
+    assert decisions_at_insert == [("store", "add")]
+    extraction_calls = memory.llm.calls
+    assert extraction_calls > 0
+    memory.llm.actions = [{"event": "ADD", "text": "Synthetic newer extraction"}]
+
+    replayed = degrade.replay_queue(memory, "agent")
+
+    assert replayed["replayed"] == 1 and replayed["remaining"] == 0
+    assert memory.llm.calls == extraction_calls
+    assert memory.vector_store.rows[record_id]["data"] == text
+
+
 def test_delete_only_extraction_does_not_store_raw_input(tmp_path, monkeypatch):
     memory = memory_for(tmp_path, 1)
     first = degrade.safe_add(memory, "Synthetic record to be removed.", "agent", kind="store")

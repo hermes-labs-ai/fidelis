@@ -12,12 +12,13 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 import pytest
 
-from fidelis import mcp_server, seed
+from fidelis import mcp_server, seed, server
 from fidelis.temporal import format_instant
 
 
@@ -177,3 +178,41 @@ def test_admission_through_clients_outage_and_restart(tmp_path, monkeypatch, pro
             assert counts["errors"] == 1 and counts["facts_written"] == 0
         _, stats = request(base, "/stats")
         assert stats["total"] == 3 and stats["queued"] == 0
+
+
+def test_first_write_joins_admission_initialization_started_by_a_read(monkeypatch):
+    memory = SimpleNamespace()
+    budget = object()
+    configuring = threading.Event()
+    release = threading.Event()
+    write_started = threading.Event()
+
+    def configure(active, *_args):
+        configuring.set()
+        assert release.wait(5)
+        active._fidelis_budget = budget
+
+    monkeypatch.setattr(server, "_boot", lambda _cfg: memory)
+    monkeypatch.setattr(server, "configure_temporal", lambda *_: None)
+    monkeypatch.setattr(server, "reconcile_temporal_index", lambda *_: None)
+    monkeypatch.setattr(server, "configure_budget", configure)
+    holder = server.MemoryHolder({"store_path": "fixture"})
+
+    def for_write():
+        write_started.set()
+        return holder.get_for_write()._fidelis_budget
+
+    with ThreadPoolExecutor(2) as pool:
+        cold_read = pool.submit(holder.get)
+        try:
+            assert configuring.wait(2)
+            assert holder.get() is memory
+            assert not holder.write_available
+            write = pool.submit(for_write)
+            assert write_started.wait(2)
+            with pytest.raises(TimeoutError):
+                write.result(timeout=0.15)
+        finally:
+            release.set()
+        assert cold_read.result(timeout=2) is memory
+        assert write.result(timeout=2) is budget

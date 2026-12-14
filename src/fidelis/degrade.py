@@ -677,15 +677,16 @@ def _replay_budgeted(memory, user_id: str, budget) -> dict:
                 else:
                     actual = outcome(audit, result)
                 if actual is None and not audit.actions:
-                    # Extraction made no change. Commit the verbatim decision
-                    # before using the source slot, so a retry cannot extract
-                    # again after the canonical write starts.
+                    # A failed embedding leaves the extraction request intact.
+                    # Once the fallback can write, commit the verbatim decision
+                    # before using the reserved slot.
+                    vector = _embed_bounded(run.embedding_model, rec["text"])
                     with budget.locked():
                         rec.update(kind="store", original_kind="add")
                         _atomic_write_json(qfile, rec)
                         _sync_directory(qfile.parent)
                     audit.verbatim = True
-                    _replay_verbatim(run, rec)
+                    _replay_verbatim(run, rec, vector=vector)
                     stats["replayed_verbatim"] += 1
             if actual is not None:
                 if actual.get("accepted_count") or audit.unknown or actual.get("status") == "unknown":
@@ -886,17 +887,16 @@ def _replay_temporal_fields(rec: dict, mid: str) -> dict[str, str]:
     )
 
 
-def _replay_verbatim(memory, rec: dict) -> None:
-    """Insert a queued record directly into the vector store without LLM
-    extraction. Used as the safe-add fast path AND as the LLM-fallback path
-    inside replay_queue.
+def _replay_verbatim(memory, rec: dict, *, vector: list[float] | None = None) -> None:
+    """Insert a queued record without extraction, reusing its vector if prepared.
 
     Idempotent under retry: chroma's insert with a duplicate id raises; we
     catch and treat as success because the prior partial-attempt already
     persisted the vector.
     """
     mid = rec.get("id") or str(uuid.uuid4())
-    vector = _embed_bounded(memory.embedding_model, rec["text"])
+    if vector is None:
+        vector = _embed_bounded(memory.embedding_model, rec["text"])
     if relation_envelopes_enabled():
         payload, _ = ingestion_payload(
             text=rec["text"],
