@@ -17,7 +17,8 @@ def _system(adapter: str, config: dict | None = None, provenance: str = "complet
 
 
 def _fidelis(
-    args, source: Path, *, ingest: str = "whole-session", packing: str = "canonical"
+    args, source: Path, *, ingest: str = "whole-session", packing: str = "canonical",
+    version: str | None = None,
 ) -> dict:
     source = source.resolve(strict=True)
     return _system(
@@ -25,7 +26,7 @@ def _fidelis(
         {
             "python": str(args.fidelis_python.absolute()),
             "source": str(source),
-            "version": args.fidelis_version,
+            "version": version or args.fidelis_version,
             "source_sha256": source_tree_sha256(source / "fidelis"),
             "ollama_url": args.ollama_origin,
             "model_digest": NOMIC_DIGEST,
@@ -77,7 +78,9 @@ def _configuration(args) -> dict:
     systems = {primary: _fidelis(args, args.candidate_source)}
     if args.profile == "whole-session":
         comparators = ["fidelis-prior-whole"]
-        systems[comparators[0]] = _fidelis(args, args.prior_source)
+        systems[comparators[0]] = _fidelis(
+            args, args.prior_source, version=args.prior_fidelis_version
+        )
     elif args.profile == "matched-span-sensitivity":
         comparators = [primary]
         primary = "fidelis-spans"
@@ -115,6 +118,10 @@ def main() -> None:
     parser.add_argument("--prior-source", type=Path)
     parser.add_argument("--fidelis-python", type=Path, required=True)
     parser.add_argument("--fidelis-version", default="0.3.0rc1")
+    parser.add_argument(
+        "--prior-fidelis-version",
+        help="Version of --prior-source when it differs from --fidelis-version",
+    )
     parser.add_argument("--ollama-origin", default=OLLAMA_URL)
     parser.add_argument("--mem0-bm25-cache", type=Path)
     parser.add_argument("--hindsight-python", type=Path)

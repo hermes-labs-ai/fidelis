@@ -14,12 +14,25 @@ from urllib.parse import urlencode
 
 from .baselines import session_chunks
 from .contracts import Hit, IndexReport, Session
+from .local_assets import fingerprints
 from .local_ollama import verify_ollama
 
 VERSION = "1.3.2"
 BANK = "/v1/default/banks/snapshot"
 RERANKER = "ms-marco-MiniLM-L-12-v2"
 PG_PORT = "5432"
+PG_HANDLES = ("initdb", "postgres", "psql")
+RERANKER_FILES = (
+    "flashrank-MiniLM-L-12-v2_Q.onnx",
+    "config.json",
+    "special_tokens_map.json",
+    "tokenizer.json",
+    "tokenizer_config.json",
+)
+PACKAGES = (
+    "hindsight-api-slim", "asyncpg", "flashrank", "litellm", "onnxruntime",
+    "openai", "tokenizers", "toktok-rs", "uvicorn",
+)
 
 
 def _utc(date: str) -> str:
@@ -53,10 +66,12 @@ class HindsightAdapter:
         native: bool = True,
         database: subprocess.Popen | None = None,
         socket_files: TemporaryDirectory | None = None,
+        runtime: dict | None = None,
     ):
         self.process = process
         self.database = database
         self.socket_files = socket_files
+        self.runtime = runtime
         self.native = native
         self.socket_path = socket_path
         self.log_path = log_path
@@ -104,7 +119,10 @@ class HindsightAdapter:
 
     def index(self, sessions: tuple[Session, ...]) -> IndexReport:
         usage = {"input_tokens": 0, "output_tokens": 0}
+        completed = attempted = 0
+        failure = None
         for session in sessions:
+            attempted += 1
             if self.native:
                 transcript = "\n".join(f"{turn.role}: {turn.content}" for turn in session.turns)
                 sources = [(session.source_id, f"Session date: {session.date}\n{transcript}")]
@@ -122,22 +140,43 @@ class HindsightAdapter:
                 }
                 for document_id, text in sources
             ]
-            response = self._request(f"{BANK}/memories", {"async": False, "items": items})
-            if (
-                not response["success"]
-                or response["async"]
-                or response["items_count"] != len(items)
-            ):
-                raise RuntimeError("Hindsight did not confirm retaining a source session")
-            for key in usage:
-                usage[key] += (response.get("usage") or {}).get(key, 0)
+            try:
+                response = self._request(f"{BANK}/memories", {"async": False, "items": items})
+                if (
+                    response["success"] is not True
+                    or response["async"] is not False
+                    or type(response["items_count"]) is not int
+                    or response["items_count"] != len(items)
+                ):
+                    raise RuntimeError("Hindsight did not confirm retaining a source session")
+                reported_usage = response.get("usage") or {}
+                for key, total in usage.items():
+                    tokens = reported_usage.get(key)
+                    usage[key] = (
+                        total + tokens
+                        if total is not None and type(tokens) is int and tokens >= 0
+                        else None
+                    )
+            except Exception as exc:
+                failure = f"Hindsight retain failed for {session.source_id}: {type(exc).__name__}: {exc}"
+                break
+            completed += 1
             self.sources[session.source_id] = session.date
             self.documents.update({document_id: session.source_id for document_id, _ in sources})
-        if sessions and self.native:
-            self._consolidate()
+        if failure is None and completed and self.native:
+            try:
+                self._consolidate()
+            except Exception as exc:
+                failure = f"Hindsight consolidation failed: {type(exc).__name__}: {exc}"
         return IndexReport(
-            len(sessions),
-            details={"retain_usage": usage, "ingest_mode": "native" if self.native else "verbatim"},
+            completed,
+            details={
+                "retain_usage": usage,
+                "ingest_mode": "native" if self.native else "verbatim",
+                "sessions_unattempted": len(sessions) - attempted,
+                **({"hindsight": self.runtime} if self.runtime is not None else {}),
+            },
+            infrastructure_error=failure,
         )
 
     def search(self, question: str, question_date: str, limit: int) -> list[Hit]:
@@ -277,9 +316,7 @@ def create(state: Path, config: dict) -> HindsightAdapter:
     native = ingest_mode == "native"
     url = verify_ollama(config, require_llm=native)
     bins = Path(config["postgres_bin"])
-    if not bins.is_absolute() or not all(
-        (bins / handle).is_file() for handle in ("initdb", "postgres", "psql")
-    ):
+    if not bins.is_absolute() or not all((bins / handle).is_file() for handle in PG_HANDLES):
         raise ValueError("Pass the bin directory of the staged pg0 PostgreSQL 18.7.0 distribution")
     python = Path(config["server_python"])
     reranker_cache = Path(config["reranker_cache"])
@@ -290,6 +327,13 @@ def create(state: Path, config: dict) -> HindsightAdapter:
     socket_root = Path(config.get("socket_root", state))
     if not socket_root.is_absolute() or not socket_root.is_dir():
         raise ValueError("Pass an existing absolute short socket_root directory")
+    runtime = {
+        "postgres_sha256": fingerprints(bins, PG_HANDLES),
+        "flashrank_sha256": fingerprints(reranker_cache / RERANKER, RERANKER_FILES),
+    }
+    expected = config.get("runtime_identity")
+    if expected is not None and any(expected.get(name) != value for name, value in runtime.items()):
+        raise ValueError("Hindsight PostgreSQL or FlashRank assets differ from the frozen identity")
 
     private_home = state / "home"
     private_tmp = state / "tmp"
@@ -332,14 +376,29 @@ def create(state: Path, config: dict) -> HindsightAdapter:
         "HINDSIGHT_API_OTEL_TRACES_ENABLED": "false",
     }
     log_path = state / "hindsight.log"
-    verify_version = (
-        "from importlib.metadata import version; "
-        f"assert version('hindsight-api-slim') == '{VERSION}', 'Hindsight pin mismatch'; "
-        # Hindsight 1.3.2 resolves encodings from its bundled toktok vocabulary.
-        "from hindsight_api.engine.token_encoding import check_encoding; "
-        "check_encoding('o200k_base'); check_encoding('cl100k_base'); "
-        "from uvicorn.main import main; main()"
-    )
+    runtime_path = state / "hindsight-runtime.json"
+    verify_runtime = f"""
+import json
+import platform
+import sys
+from importlib.metadata import version
+from pathlib import Path
+from hindsight_api.engine.token_encoding import check_encoding
+from uvicorn.main import main
+
+versions = {{name: version(name) for name in {PACKAGES!r}}}
+if versions["hindsight-api-slim"] != {VERSION!r}:
+    raise RuntimeError("Hindsight pin mismatch")
+check_encoding("o200k_base")
+check_encoding("cl100k_base")
+identity = {{"python": platform.python_version(), "packages": versions}}
+path = Path(sys.argv.pop(1))
+expected_identity = json.loads(sys.argv.pop(1))
+if expected_identity is not None and identity != expected_identity:
+    raise RuntimeError("Hindsight Python environment differs from the frozen identity")
+path.write_text(json.dumps(identity))
+main()
+"""
     socket_files = TemporaryDirectory(prefix="hs-", dir=socket_root)
     socket_dir = Path(socket_files.name)
     socket_path = socket_dir / "api.sock"
@@ -357,7 +416,9 @@ def create(state: Path, config: dict) -> HindsightAdapter:
                     "-I",
                     "-B",
                     "-c",
-                    verify_version,
+                    verify_runtime,
+                    str(runtime_path),
+                    json.dumps(expected["server"] if expected is not None else None),
                     "hindsight_api.server:app",
                     "--uds",
                     str(socket_path),
@@ -377,10 +438,12 @@ def create(state: Path, config: dict) -> HindsightAdapter:
             socket_files.cleanup()
         raise
     adapter = HindsightAdapter(
-        process, socket_path, log_path, native=native, database=database, socket_files=socket_files
+        process, socket_path, log_path, native=native, database=database,
+        socket_files=socket_files, runtime=runtime,
     )
     try:
         adapter.wait_ready()
+        runtime["server"] = json.loads(runtime_path.read_bytes())
     except BaseException:
         adapter.close()
         raise

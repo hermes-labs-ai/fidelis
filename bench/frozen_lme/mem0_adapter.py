@@ -8,10 +8,22 @@ from pathlib import Path
 
 from .baselines import session_chunks
 from .contracts import Hit, IndexReport, Session
+from .local_assets import fingerprints
 from .local_ollama import verify_ollama
 
 VERSION = "2.2.1"
 USER_ID = "snapshot"
+BM25_REVISION = "22b8d2af71a76161e18dd432d2cee0eefa66e412"
+PACKAGES = ("mem0ai", "fastembed", "en-core-web-sm", "ollama", "qdrant-client", "spacy")
+
+
+def _bm25_identity(cache: Path) -> dict[str, str]:
+    repository = cache / "models--Qdrant--bm25"
+    snapshot = f"snapshots/{BM25_REVISION}"
+    hashes = fingerprints(repository, ("refs/main", f"{snapshot}/config.json", f"{snapshot}/english.txt"))
+    if (repository / "refs" / "main").read_text().strip() != BM25_REVISION:
+        raise ValueError("The staged Qdrant BM25 cache does not select the pinned revision")
+    return hashes
 
 
 def _check_extraction(response, remove_code_blocks, extract_json) -> None:
@@ -48,9 +60,10 @@ class _WriteDiagnostics(logging.Handler):
 
 
 class Mem0Adapter:
-    def __init__(self, memory, *, infer: bool = True):
+    def __init__(self, memory, *, infer: bool = True, runtime: dict | None = None):
         self.memory = memory
         self.infer = infer
+        self.runtime = runtime
         self.sources: dict[str, str] = {}
         self.extractor_failure: str | None = None
 
@@ -132,6 +145,7 @@ class Mem0Adapter:
                 "ingest_mode": "native" if self.infer else "verbatim",
                 "sessions_without_new_memories": without_new_memories,
                 "sessions_unattempted": len(sessions) - attempted,
+                **({"mem0": self.runtime} if self.runtime is not None else {}),
             },
             infrastructure_error=infrastructure_error,
         )
@@ -175,6 +189,12 @@ def create(state: Path, config: dict) -> Mem0Adapter:
     bm25_cache = Path(config["bm25_cache"])
     if not bm25_cache.is_absolute() or not bm25_cache.is_dir():
         raise ValueError("Pass an absolute path to the staged fastembed BM25 cache")
+    runtime = {
+        "packages": {name: version(name) for name in PACKAGES},
+        "bm25_sha256": _bm25_identity(bm25_cache),
+    }
+    if config.get("runtime_identity", runtime) != runtime:
+        raise ValueError("Mem0 packages or BM25 cache differ from the frozen identity")
 
     # Mem0 captures its telemetry and state configuration during the first import.
     # The memory stores and the model endpoints are explicit for each adapter.
@@ -225,7 +245,7 @@ def create(state: Path, config: dict) -> Mem0Adapter:
             },
         }
         memory = Memory.from_config(local_config)
-        adapter = Mem0Adapter(memory, infer=infer)
+        adapter = Mem0Adapter(memory, infer=infer, runtime=runtime)
         try:
             if infer:
                 from mem0.memory.utils import extract_json, remove_code_blocks

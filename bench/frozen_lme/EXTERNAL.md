@@ -20,7 +20,8 @@ Use Python 3.12 and the same locally pinned Ollama models as the [primary
 setup](README.md). Stage dependencies before running. Runtime adapters use
 disposable stores and loopback Ollama. Hindsight and its PostgreSQL instance
 use private Unix sockets in an owner-only directory. Freeze exercises each
-configured arm with a synthetic note before committing the manifest.
+configured arm with a synthetic note and requires the expected evidence and
+source ID before writing the manifest.
 Hindsight 1.3.2 packages its token vocabularies in `toktok-rs`. The child
 checks the bundled encodings on startup and uses LiteLLM's local cost map.
 
@@ -37,9 +38,10 @@ uv pip install --python "$setup/runner/bin/python" \
 ORT_DISABLE_TELEMETRY=1 "$setup/runner/bin/python" -c 'from fastembed import SparseTextEmbedding; import sys; model = SparseTextEmbedding(model_name="Qdrant/bm25", cache_dir=sys.argv[1]); assert list(model.embed(["cache readiness"]))' "$setup/bm25"
 ```
 
-Verify the cache's `models--Qdrant--bm25/refs/main` contains
-`22b8d2af71a76161e18dd432d2cee0eefa66e412`. Stage public dependencies before the
-timed run and use a local-only network policy for the run itself.
+The adapter verifies that `models--Qdrant--bm25/refs/main` selects revision
+`22b8d2af71a76161e18dd432d2cee0eefa66e412`. The frozen manifest pins the
+staged English BM25 files and Mem0's runtime packages. Stage public
+dependencies before the timed run and run under a local-only network policy.
 [Mem0 OSS release](https://github.com/mem0ai/mem0/releases/tag/v2.2.1)
 
 Hindsight `1.3.2` uses its own Python environment and a scratch PostgreSQL 18.7
@@ -70,7 +72,8 @@ Generate each configuration with `bench.frozen_lme.configure`. `candidate_src`
 and `prior_src` are source directories containing `fidelis/` and may come from
 immutable snapshots. The configure command binds their actual Python source
 hashes. `fidelis_python` names the same dedicated Python interpreter for both
-Fidelis sources.
+Fidelis sources. Pass `--fidelis-version` and `--prior-fidelis-version`
+when comparing two tagged versions.
 
 ```sh
 "$setup/runner/bin/python" -m bench.frozen_lme.configure matched-raw \
@@ -87,8 +90,15 @@ Fidelis sources.
 The `matched-span-sensitivity` profile uses the hardened source twice with
 packing as the only changed setting. `native-extraction` uses the OSS runtime
 arguments from `matched-raw`. The manifest combines selected profile paths,
-model settings, source hashes and runner package versions. Save the resolved
-runtime dependency locks alongside it when reproducing a report.
+model settings, source hashes and runner package versions. It records the
+Hindsight Python environment, FlashRank files and PostgreSQL binaries.
+Missing staged assets or a changed identity stop a run before indexing.
+Save the resolved runtime dependency locks alongside the manifest.
+
+The retrieval receipt separates confirmed Hindsight sessions from any failed
+retain or consolidation. Retain usage counts come from its own response.
+Missing token counts appear as null. Consolidation work is reflected in
+indexing time. The timed process includes database startup and teardown.
 
 ```sh
 "$setup/runner/bin/python" -m bench.frozen_lme.run plan --data "$data" --cohort pilot

@@ -277,6 +277,27 @@ def test_preflight_exercises_each_arm_in_disposable_state(tmp_path, monkeypatch)
     assert not any(state.exists() for state in states)
 
 
+@pytest.mark.parametrize(
+    "hit",
+    [Hit("A different atlas", ("probe",)), Hit("The violet atlas", ("unexpected",))],
+)
+def test_preflight_requires_expected_evidence_and_provenance(tmp_path, monkeypatch, hit):
+    from bench.frozen_lme import judge, reader
+
+    model = SimpleNamespace(verify=lambda: None)
+    monkeypatch.setattr(reader, "Reader", lambda _: model)
+    monkeypatch.setattr(judge, "Judge", lambda _: model)
+    adapter = SimpleNamespace(
+        index=lambda _: IndexReport(1),
+        search=lambda *_: [hit],
+        close=lambda: None,
+    )
+    monkeypatch.setattr(run, "_adapter", lambda *_: adapter)
+    config = {"systems": {"bm25": {"adapter": "bm25", "config": {}}}, "reader": {}, "judge": {}}
+    with pytest.raises(ValueError, match="did not return the indexed evidence"):
+        run._preflight(config, tmp_path)
+
+
 def test_cluster_sign_flip_and_provenance_metrics():
     hits = [Hit("evidence", ("gold-a", "gold-b")), Hit("duplicate", ("gold-a",))]
     result = metrics.retrieval(hits, frozenset({"gold-a", "gold-b"}))

@@ -1,12 +1,71 @@
+import json
 import socket
+import sys
 from unittest.mock import Mock
 
 import pytest
 
+from bench.frozen_lme.configure import main as configure
 from bench.frozen_lme.contracts import Hit, Session, Turn
 from bench.frozen_lme.hindsight_adapter import BANK, HindsightAdapter, _UnixHTTPConnection
+from bench.frozen_lme.local_assets import fingerprints
 from bench.frozen_lme.local_ollama import verify_ollama
-from bench.frozen_lme.mem0_adapter import Mem0Adapter, _check_extraction
+from bench.frozen_lme.mem0_adapter import BM25_REVISION, Mem0Adapter, _bm25_identity, _check_extraction
+
+
+def test_whole_session_profile_pins_each_release_version(tmp_path, monkeypatch):
+    candidate, prior = (tmp_path / name for name in ("preview", "stable"))
+    for source, version in ((candidate, "0.3.0rc2"), (prior, "0.2.2")):
+        package = source / "fidelis"
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text(f"__version__ = {version!r}")
+        (package / "server.py").touch()
+    config_path = tmp_path / "config.json"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "configure", "whole-session", "--candidate-source", str(candidate),
+            "--prior-source", str(prior), "--fidelis-python", sys.executable,
+            "--fidelis-version", "0.3.0rc2", "--prior-fidelis-version", "0.2.2",
+            "--output", str(config_path),
+        ],
+    )
+    configure()
+    config = json.loads(config_path.read_bytes())
+    assert config["systems"]["fidelis-whole"]["config"]["version"] == "0.3.0rc2"
+    assert config["systems"]["fidelis-prior-whole"]["config"]["version"] == "0.2.2"
+
+
+def test_staged_cache_fingerprints_reject_escaping_files_and_detect_drift(tmp_path):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    asset = cache / "tokenizer.json"
+    asset.write_text("a")
+    before = fingerprints(cache, (asset.name,))
+    asset.write_text("b")
+    assert fingerprints(cache, (asset.name,)) != before
+    outside = tmp_path / "elsewhere"
+    outside.write_text("other bytes")
+    asset.unlink()
+    asset.symlink_to(outside)
+    with pytest.raises(ValueError, match="outside its cache"):
+        fingerprints(cache, (asset.name,))
+
+
+def test_mem0_requires_the_pinned_cached_bm25_snapshot(tmp_path):
+    repository = tmp_path / "models--Qdrant--bm25"
+    ref = repository / "refs" / "main"
+    ref.parent.mkdir(parents=True)
+    ref.write_text(BM25_REVISION)
+    snapshot = repository / "snapshots" / BM25_REVISION
+    snapshot.mkdir(parents=True)
+    (snapshot / "config.json").write_text("{}")
+    (snapshot / "english.txt").write_text("and")
+    assert len(_bm25_identity(tmp_path)) == 3
+    ref.write_text("a" * 40)
+    with pytest.raises(ValueError, match="pinned revision"):
+        _bm25_identity(tmp_path)
 
 
 def test_models_require_an_explicit_literal_loopback_url():
@@ -174,3 +233,35 @@ def test_verbatim_adapters_retain_the_same_canonical_text_without_extraction(tmp
     ]
     assert hindsight._request.call_args.args[1]["max_tokens"] == 16_384
     assert "types" not in hindsight._request.call_args.args[1]
+
+
+def test_hindsight_retains_confirmed_counts_and_exposes_partial_failure(tmp_path):
+    adapter = HindsightAdapter(Mock(), tmp_path / "api.sock", tmp_path / "unused.log")
+    adapter._request = Mock(side_effect=[
+        {"success": True, "async": False, "items_count": 1, "usage": {"input_tokens": 13}},
+        ConnectionError("disconnected"),
+    ])
+    sessions = tuple(
+        Session(f"s{i}", "2025-01-01T10:00", (Turn("user", "Fixture"),))
+        for i in range(3)
+    )
+    report = adapter.index(sessions)
+    assert report.indexed_sessions == 1
+    assert report.details["retain_usage"] == {"input_tokens": 13, "output_tokens": None}
+    assert report.details["sessions_unattempted"] == 1
+    assert "retain failed for s1: ConnectionError" in report.infrastructure_error
+    assert set(adapter.sources) == {"s0"}
+    assert adapter._request.call_count == 2
+
+
+def test_hindsight_reports_failed_consolidation_after_confirmed_retains(tmp_path):
+    adapter = HindsightAdapter(Mock(), tmp_path / "api.sock", tmp_path / "unused.log")
+    adapter._request = Mock(
+        return_value={"success": True, "async": False, "items_count": 1},
+    )
+    adapter._consolidate = Mock(side_effect=TimeoutError("elapsed"))
+    session = Session("s0", "2025-01-01T10:00", (Turn("user", "Fixture"),))
+    report = adapter.index((session,))
+    assert report.indexed_sessions == 1
+    assert report.details["sessions_unattempted"] == 0
+    assert "consolidation failed: TimeoutError" in report.infrastructure_error

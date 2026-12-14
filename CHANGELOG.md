@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Add optional local Mem0 and Hindsight arms for the frozen LongMemEval-S
+  runner with reproducible runtime checks and partial retain diagnostics.
+
 ## 0.3.0rc2
 
 - Preview seed chunk counts offline with `--dry-run`, even with a curator configured.
