@@ -163,7 +163,7 @@ def main():
     parser.add_argument("--ollama-url", required=True)
     parser.add_argument("--scratch", required=True, type=Path)
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="fidelis-preview-upgrade-", dir=args.scratch) as path:
+    with tempfile.TemporaryDirectory(prefix="fidelis-preview-upgrade-", dir=args.scratch.resolve()) as path:
         receipt = exercise(
             Path(path), args.prior_python.absolute(), args.candidate_python.absolute(),
             args.ollama_url, args.prior_version, args.candidate_version,

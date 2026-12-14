@@ -1420,15 +1420,32 @@ def queued_source(memory, text, *, kind="store", **kwargs):
     return rid, path
 
 
+def test_interrupted_verbatim_nonwrite_releases_attempt_and_target(tmp_path):
+    memory = memory_for(tmp_path)
+    rid, path = queued_source(memory, "Synthetic interrupted store before persistence.")
+    rec = json.loads(path.read_text())
+    rec["_budget_attempts"] = [{"id": rid, "event": "ADD", "hash": "target"}]
+    rec["_budget_target"] = "target"
+    path.write_text(json.dumps(rec))
+    assert memory._fidelis_budget.prior_actions(memory.vector_store, path) == []
+    assert budget._unapplied_store(json.loads(path.read_text()))
+
+
 @pytest.mark.parametrize("limit", [1, 3])
-def test_dead_plain_source_client_retry_and_original_recovery(tmp_path, limit):
+@pytest.mark.parametrize("failure", ["embedding", "insert"])
+def test_dead_plain_source_client_retry_and_original_recovery(tmp_path, limit, failure, monkeypatch):
     memory = memory_for(tmp_path, limit)
     degrade.configure_temporal(tmp_path / "store")
     text = "Synthetic plain source with a durable verification condition."
     memory.embedding_model.fail = True
     original = degrade.safe_add(memory, text, "agent", kind="store")
-    for _ in range(degrade.MAX_ATTEMPTS):
-        degrade.replay_queue(memory, "agent")
+    with monkeypatch.context() as patch:
+        if failure == "insert":
+            memory.embedding_model.fail = False
+            patch.setattr(memory.vector_store, "insert", lambda **kwargs: None)
+        for _ in range(degrade.MAX_ATTEMPTS):
+            degrade.replay_queue(memory, "agent")
+    memory.embedding_model.fail = True
     dead = next((degrade._queue_dir() / "dead").glob("*.json"))
     before = dead.read_bytes()
     held = degrade.safe_add(memory, text, "agent", kind="store")

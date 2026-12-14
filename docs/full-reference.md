@@ -274,6 +274,11 @@ without re-embedding any record. Receipts issued before model attribution
 are refreshed by a new scan. Records remain available by ID and eligible for
 verified lexical search while their active-revision passage vectors are rebuilt.
 
+On Chroma 0.x, a query can verify model attribution for at most 256 records
+in a namespace. Larger namespaces conservatively report
+`canonical_embedding: unverified` even when every vector has the right tag.
+The offline backfill can still prove complete historical passage coverage.
+
 If the configured model's vector dimensions differ from the existing canonical
 collection, backfilled passage hits can still be retrieved and records still
 open by ID. Recall reports partial coverage because the canonical vector index

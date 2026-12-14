@@ -407,8 +407,9 @@ class StoreBudget:
             if state == "applied":
                 verified.append({"id": event["id"], "event": event["event"],
                                  "memory": payload.get("data", "") if payload else ""})
-        if not verified:
+        if not verified and attempts:
             rec.pop("_budget_attempts", None)
+            rec.pop("_budget_target", None)
             _atomic(path, rec)
         return verified
 
@@ -569,6 +570,14 @@ class GuardedStore:
                 self.unknown = True
                 _atomic(self.budget.uncertain, {"events": [attempt]})
                 raise BudgetHeld("write readback conflicts with expected payload")
+            # A final failed replay may go straight to dead letters. Clear
+            # only this verified non-write, never ambiguous or earlier work.
+            if self.source is not None and self.verbatim and attempt["event"] == "ADD":
+                rec = json.loads(self.source.read_text())
+                if rec.get("_budget_attempts") == [attempt] and rec.get("_budget_target") == attempt["hash"]:
+                    rec.pop("_budget_attempts")
+                    rec.pop("_budget_target")
+                    _atomic(self.source, rec)
             self.unpersisted[_attempt_key(attempt)] = (attempt, payload.get("data", "") if payload else "")
             raise OSError("write did not persist")
         self.unpersisted.pop(_attempt_key(attempt), None)
