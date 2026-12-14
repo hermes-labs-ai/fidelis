@@ -25,7 +25,7 @@ jobs:
 
       - name: Build the integrated wheel and install the pinned predecessors
         env:
-          PRODUCT_SOURCE: 05d0d28920ee9857cb4f43030c5bb164ea7d2873
+          PRODUCT_SOURCE: af1bb1987f3e99a5e1cccdd0338c3bc3fd7c8e73
         run: |
           work="$RUNNER_TEMP/fidelis-fixture"
           mkdir -p receipts "$work/old-wheels" "$work/dist" "$work/source"
