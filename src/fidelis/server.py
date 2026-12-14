@@ -461,8 +461,8 @@ class MemoryHolder:
     def write_available(self) -> bool:
         return self.ready and not isinstance(getattr(self._memory, "_fidelis_budget", None), UnavailableBudget)
 
-    def _recover_admission(self, memory) -> None:
-        if self.write_available or not self._admission_lock.acquire(blocking=False):
+    def _recover_admission(self, memory, *, wait: float = 0) -> None:
+        if self.write_available or not self._admission_lock.acquire(timeout=wait):
             return
         try:
             if self.write_available:
@@ -482,7 +482,9 @@ class MemoryHolder:
 
     def get_for_write(self) -> object:
         memory = self.get()
-        self._recover_admission(memory)
+        # A concurrent read can publish the memory and begin configuring
+        # admission before this first write reaches the same store.
+        self._recover_admission(memory, wait=5.0)
         return memory
 
     def get(self) -> object:
