@@ -7,6 +7,9 @@ on:
 permissions:
   contents: read
 
+env:
+  CANDIDATE_VERSION: 0.3.0rc2
+
 jobs:
   runtime:
     runs-on: ubuntu-24.04
@@ -25,7 +28,7 @@ jobs:
 
       - name: Build the integrated wheel and install the pinned predecessors
         env:
-          PRODUCT_SOURCE: af1bb1987f3e99a5e1cccdd0338c3bc3fd7c8e73
+          PRODUCT_SOURCE: 9e4aa7744d8867516ffcff5b8b10790966a29950
         run: |
           work="$RUNNER_TEMP/fidelis-fixture"
           mkdir -p receipts "$work/old-wheels" "$work/dist" "$work/source"
@@ -41,7 +44,8 @@ jobs:
           "$work/build/bin/python" -m build --no-isolation --outdir "$work/dist" "$work/source"
           "$work/build/bin/python" -m twine check "$work/dist/"*
           (cd "$work/dist" && sha256sum -- *) > receipts/SHA256SUMS.candidate
-          cp -- "$work/dist/fidelis_memory-0.3.0rc2-py3-none-any.whl" receipts/
+          candidate="$work/dist/fidelis_memory-$CANDIDATE_VERSION-py3-none-any.whl"
+          cp -- "$candidate" receipts/
           old=fidelis_memory-0.2.2-py3-none-any.whl
           rc1=fidelis_memory-0.3.0rc1-py3-none-any.whl
           curl --fail --silent --show-error --location --retry 2 --max-time 45 \
@@ -59,7 +63,7 @@ jobs:
             case "$runtime" in
               legacy) wheel="$work/old-wheels/$old" ;;
               rc1) wheel="$work/old-wheels/$rc1" ;;
-              candidate) wheel="$work/dist/fidelis_memory-0.3.0rc2-py3-none-any.whl" ;;
+              candidate) wheel="$candidate" ;;
             esac
             python -m venv "$work/$runtime"
             "$work/$runtime/bin/python" -m pip install "$wheel" \
@@ -102,19 +106,21 @@ jobs:
             "http://$OLLAMA_HOST/api/version" | tee receipts/ollama-version.json
           HOME="$work/model-home" "$ollama" pull nomic-embed-text
           curl --fail --silent --show-error "http://$OLLAMA_HOST/api/tags" > receipts/ollama-tags.json
-          sha256sum -- scripts/verify_corpus_upgrade.py scripts/verify_preview_upgrade.py \
+          sha256sum -- "$work/source/scripts/verify_corpus_upgrade.py" "$work/source/scripts/verify_preview_upgrade.py" \
             .github/fixtures/verify_firstuse_ubuntu.py .github/fixtures/verify_mcp_ubuntu.py \
             > receipts/SHA256SUMS.scripts
           timeout 220 "$work/candidate/bin/python" .github/fixtures/verify_firstuse_ubuntu.py \
             "http://$OLLAMA_HOST" "$work/proof" "$work/ollama.log" | tee receipts/firstuse.json
-          timeout 300 "$work/candidate/bin/python" scripts/verify_corpus_upgrade.py \
+          timeout 300 "$work/candidate/bin/python" "$work/source/scripts/verify_corpus_upgrade.py" \
             --legacy-python "$work/legacy/bin/python" --candidate-python "$work/candidate/bin/python" \
-            --ollama-url "http://$OLLAMA_HOST" --scratch "$work/proof" | tee receipts/stable-upgrade.json
-          timeout 300 "$work/candidate/bin/python" scripts/verify_preview_upgrade.py \
+            --candidate-version "$CANDIDATE_VERSION" --ollama-url "http://$OLLAMA_HOST" \
+            --scratch "$work/proof" | tee receipts/stable-upgrade.json
+          timeout 300 "$work/candidate/bin/python" "$work/source/scripts/verify_preview_upgrade.py" \
             --prior-python "$work/rc1/bin/python" --candidate-python "$work/candidate/bin/python" \
-            --ollama-url "http://$OLLAMA_HOST" --scratch "$work/proof" | tee receipts/preview-upgrade.json
+            --candidate-version "$CANDIDATE_VERSION" --ollama-url "http://$OLLAMA_HOST" \
+            --scratch "$work/proof" | tee receipts/preview-upgrade.json
           timeout 160 "$work/candidate/bin/python" .github/fixtures/verify_mcp_ubuntu.py \
-            "$work/legacy/bin/python" "$work/candidate/bin/python" "http://$OLLAMA_HOST" "$work/proof" \
+            "$work/legacy/bin/python" "$work/candidate/bin/python" "http://$OLLAMA_HOST" "$work/proof" "$CANDIDATE_VERSION" \
             | tee receipts/mcp.json
           jq --exit-status '.schema == "fidelis-ubuntu-firstuse-v1"' receipts/firstuse.json
           jq --exit-status '.schema == "fidelis-corpus-upgrade-v1"' receipts/stable-upgrade.json

@@ -15,12 +15,10 @@ from pathlib import Path
 
 ORIGINAL = "The spillway opens at 09:30. The inspector's mark is Δ."
 CORRECTION = "The spillway opens at 11:55. The inspector's mark is Ω."
-EXPECTED_TOOLS = {
-    "0.2.2": {"fidelis_health", "fidelis_orient", "fidelis_query", "fidelis_recall"},
-    "0.3.0rc2": {
-        "fidelis_correct", "fidelis_get", "fidelis_health",
-        "fidelis_recall", "fidelis_recent", "fidelis_store",
-    },
+LEGACY_TOOLS = {"fidelis_health", "fidelis_orient", "fidelis_query", "fidelis_recall"}
+CANDIDATE_TOOLS = {
+    "fidelis_correct", "fidelis_get", "fidelis_health",
+    "fidelis_recall", "fidelis_recent", "fidelis_store",
 }
 
 
@@ -113,7 +111,8 @@ def bridge_check(python, home, model_url, version):
             bridge.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
             bridge.stdin.flush()
             tools = {tool["name"] for tool in rpc("tools/list")["tools"]}
-            assert tools == EXPECTED_TOOLS[version], tools
+            expected_tools = LEGACY_TOOLS if version == "0.2.2" else CANDIDATE_TOOLS
+            assert tools == expected_tools, tools
             if version == "0.2.2":
                 seed = request(port, "store", text=ORIGINAL)
                 assert seed["status"] == "stored", seed
@@ -147,11 +146,11 @@ def bridge_check(python, home, model_url, version):
 
 
 def main():
-    old, rc, model_url, scratch = sys.argv[1:]
+    old, candidate, model_url, scratch, candidate_version = sys.argv[1:]
     with tempfile.TemporaryDirectory(prefix="stdio-release-", dir=scratch) as space:
         result = [
             bridge_check(Path(old), Path(space) / "stable", model_url, "0.2.2"),
-            bridge_check(Path(rc), Path(space) / "preview", model_url, "0.3.0rc2"),
+            bridge_check(Path(candidate), Path(space) / "candidate", model_url, candidate_version),
         ]
     print(json.dumps({"schema": "fidelis-ubuntu-stdio-v1", "releases": result}, indent=2))
 
