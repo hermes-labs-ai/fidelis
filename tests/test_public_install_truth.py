@@ -11,7 +11,7 @@ PUBLIC_SURFACES = (
     ROOT / "agents.md",
     ROOT / "docs" / "full-reference.md",
 )
-RELEASE_NOTES = ROOT / "docs" / "releases" / "0.2.1.md"
+RELEASE_NOTES = ROOT / "docs" / "releases" / "0.2.2.md"
 
 
 def _package_version() -> str:
@@ -77,6 +77,7 @@ def test_readme_distinguishes_current_registry_record_from_release_manifest():
     assert package["registryType"] == "pypi"
     assert package["runtimeHint"] == "uvx"
 
+    assert "environmentVariables" not in package
     assert "runtimeArguments" not in package
     assert package["identifier"] == "fidelis-memory"
     assert package["packageArguments"] == [

@@ -13,7 +13,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: fidelis:0.2.1
+    image: fidelis:0.2.2
     container_name: fidelis-server
     ports:
       - "19420:19420"
