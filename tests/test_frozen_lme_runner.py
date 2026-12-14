@@ -1,7 +1,11 @@
 """Synthetic tests for data boundaries, graded checkpoints and fair comparison."""
 
 from dataclasses import dataclass
+from io import BytesIO
+import json
+from math import hypot
 from types import SimpleNamespace
+from urllib.error import HTTPError
 
 import pytest
 
@@ -123,6 +127,31 @@ def test_time_boundary_keeps_published_evidence_in_primary(tmp_path, monkeypatch
     assert primary["unavailable_gold"] is False
     assert sensitivity["retrieval"]["hit@10"] == 0
     assert sensitivity["unavailable_gold"] is True
+
+
+def test_source_readback_time_is_reported_separately(tmp_path, monkeypatch):
+    def open_system(spec, state):
+        system = SyntheticSystem(state)
+        index = system.index
+
+        def measured_index(sessions):
+            report = index(sessions)
+            details = {"source_readback_seconds": 0.02} if spec["source"] else {}
+            return IndexReport(report.indexed_sessions, details=details)
+
+        system.index = measured_index
+        return system
+
+    monkeypatch.setattr(run, "_adapter", open_system)
+    question = dataset.load_item(source_row())
+    spec = {"adapter": "fidelis", "provenance": "complete"}
+    source = run._retrieve(question, "cluster", {**spec, "source": True}, tmp_path, "published")
+    control = run._retrieve(question, "cluster", {**spec, "source": False}, tmp_path, "published")
+    assert source["seconds"]["source_readback"] == 0.02
+    assert metrics.cell([source])["seconds"]["source_readback"] == {
+        "n": 1, "p50": 0.02, "p95": 0.02, "total": 0.02,
+    }
+    assert "source_readback" not in metrics.cell([control])["seconds"]
 
 
 def test_stages_resume_and_keep_transport_failures_in_denominator(tmp_path, monkeypatch):
@@ -271,6 +300,48 @@ def test_dense_baseline_rejects_model_drift(monkeypatch, change_timing):
     assert len(calls) == (2 if change_timing == "during query" else 1)
 
 
+@pytest.mark.parametrize("overflow", [
+    "the input length exceeds the context length",
+    "input length exceeds maximum context length",
+])
+def test_dense_baseline_keeps_one_vector_per_chunk_after_context_overflow(monkeypatch, overflow):
+    calls = []
+    vectors = {"left!": [1.0, 0.0], "right!": [0.0, 1.0], "first": [0.0, 1.0], "last": [1.0, 0.0]}
+
+    def request(self, path, body=None):
+        if path == "/api/tags":
+            return {"models": [{"name": self.model, "digest": NOMIC_DIGEST}]}
+        assert path == "/api/embed" and body["truncate"] is False
+        block = body["input"]
+        calls.append(block)
+        if "left!right!" in block:
+            message = json.dumps({"error": overflow}).encode()
+            raise HTTPError(self.origin + path, 400, "Bad Request", {}, BytesIO(message))
+        return {"embeddings": [vectors[text] for text in block]}
+
+    monkeypatch.setattr(Baseline, "_request", request)
+    result = Baseline("dense", {})._embed(["first", "left!right!", "last"])
+    assert result[0].tolist() == [0, 1] and result[2].tolist() == [1, 0]
+    assert result[1].tolist() == pytest.approx([5 / hypot(5, 6), 6 / hypot(5, 6)])
+    assert calls[0] == ["first", "left!right!", "last"]
+    assert calls[-1] == ["last"]
+
+
+def test_dense_baseline_does_not_retry_unrelated_bad_requests(monkeypatch):
+    calls = []
+
+    def request(self, path, body=None):
+        if path == "/api/tags":
+            return {"models": [{"name": self.model, "digest": NOMIC_DIGEST}]}
+        calls.append(body["input"])
+        raise HTTPError(self.origin + path, 400, "Bad Request", {}, BytesIO(b'{"error":"invalid input type"}'))
+
+    monkeypatch.setattr(Baseline, "_request", request)
+    with pytest.raises(HTTPError, match="Bad Request"):
+        Baseline("dense", {})._embed(["left", "right"])
+    assert calls == [["left", "right"]]
+
+
 def test_preflight_exercises_each_arm_in_disposable_state(tmp_path, monkeypatch):
     from bench.frozen_lme import judge, reader
 
@@ -323,6 +394,48 @@ def test_preflight_requires_expected_evidence_and_provenance(tmp_path, monkeypat
     config = {"systems": {"bm25": {"adapter": "bm25", "config": {}}}, "reader": {}, "judge": {}}
     with pytest.raises(ValueError, match="did not return the indexed evidence"):
         run._preflight(config, tmp_path)
+
+
+@pytest.mark.parametrize("collapse_origins", [True, False])
+def test_source_preflight_requires_two_verified_origins_of_the_same_text(
+    tmp_path, monkeypatch, collapse_origins,
+):
+    from bench.frozen_lme import judge, reader
+
+    model = SimpleNamespace(verify=lambda: None)
+    monkeypatch.setattr(reader, "Reader", lambda _: model)
+    monkeypatch.setattr(judge, "Judge", lambda _: model)
+
+    def open_system(spec, state):
+        system = SyntheticSystem(state)
+        index = system.index
+
+        def source_index(sessions):
+            assert len(sessions) == 2
+            assert sessions[0].source_id != sessions[1].source_id
+            assert sessions[0].turns == sessions[1].turns
+            index(sessions)
+            return IndexReport(
+                1 if collapse_origins else 2,
+                ("probe-second-origin",) if collapse_origins else (),
+                {
+                    "fidelis": {"python": "3.12.13"},
+                    "shared_texts_across_verified_sources": 0 if collapse_origins else 1,
+                },
+            )
+
+        system.index = source_index
+        return system
+
+    monkeypatch.setattr(run, "_adapter", open_system)
+    source = {"adapter": "fidelis", "config": {"source_mode": "declared-session"}}
+    config = {"systems": {"source": source}, "reader": {}, "judge": {}}
+    if collapse_origins:
+        with pytest.raises(ValueError, match="did not retain both declared sources"):
+            run._preflight(config, tmp_path)
+    else:
+        run._preflight(config, tmp_path)
+        assert source["config"]["runtime_identity"] == {"python": "3.12.13"}
 
 
 def test_cluster_sign_flip_and_provenance_metrics():

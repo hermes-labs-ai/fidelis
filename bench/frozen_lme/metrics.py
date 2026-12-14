@@ -67,6 +67,11 @@ def cell(rows: list[dict], *, qa_complete: bool = True) -> dict:
         if row["all_gold_source_ids_in_packed_items"] is not None
     ]
     errors = Counter(row["error"]["phase"] for row in rows if row["error"])
+    timing_keys = (
+        "open", "index", "retrieve", "read", "judge", "query_to_answer", "end_to_end", "close",
+    )
+    if any("source_readback" in row["seconds"] for row in rows):
+        timing_keys += ("source_readback",)
     return {
         "n": len(rows),
         "correct": sum(row["correct"] for row in rows) if qa_complete else None,
@@ -96,19 +101,7 @@ def cell(rows: list[dict], *, qa_complete: bool = True) -> dict:
         "reader_output_tokens": sum(row["reader_output_tokens"] or 0 for row in rows),
         "judge_input_tokens": sum(row["judge_input_tokens"] or 0 for row in rows),
         "judge_output_tokens": sum(row["judge_output_tokens"] or 0 for row in rows),
-        "seconds": {
-            key: _timing(rows, key)
-            for key in (
-                "open",
-                "index",
-                "retrieve",
-                "read",
-                "judge",
-                "query_to_answer",
-                "end_to_end",
-                "close",
-            )
-        },
+        "seconds": {key: _timing(rows, key) for key in timing_keys},
     }
 
 
