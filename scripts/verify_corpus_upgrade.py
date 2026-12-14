@@ -155,7 +155,7 @@ def exercise(root, legacy, candidate, model_url):
         writes = [call("store", text=text) for text in NOTES]
         require(all(r["status"] == "stored" for r in writes), "Legacy write failed")
         ids = [r["id"] for r in writes]
-        prior_hits = [call("query", text=tail, limit=1)["memories"][0]["text"] for tail in TAILS]
+        prior_hits = [call("query", text=tail, limit=2)["memories"] for tail in TAILS]
     before = inspect(legacy_store)
     require(
         [r["id"] for r in before] == ids and [r["text"] for r in before] == NOTES,
@@ -222,9 +222,21 @@ def exercise(root, legacy, candidate, model_url):
 
     rollback = recover(baseline, "rollback")
     with server(legacy, root / "rolled-back", rollback, model_url, "0.2.2") as call:
-        for tail, prior_hit in zip(TAILS, prior_hits):
-            hit = call("query", text=tail, limit=1)["memories"][0]
-            require(hit["text"] == prior_hit, "Rollback changed the legacy top result")
+        rollback_hits = [call("query", text=tail, limit=2)["memories"] for tail in TAILS]
+    for before_ranked, after_ranked in zip(prior_hits, rollback_hits):
+        # Legacy vectors can tie because these long records share a prefix.
+        # Preserve the scores and result set before comparing any strict rank.
+        require(
+            len(before_ranked) == 2
+            and sorted((row["text"], row["score"]) for row in before_ranked)
+            == sorted((row["text"], row["score"]) for row in after_ranked),
+            "Rollback changed the legacy recall set or scores",
+        )
+        if before_ranked[0]["score"] != before_ranked[1]["score"]:
+            require(
+                before_ranked[0]["text"] == after_ranked[0]["text"],
+                "Rollback changed a legacy ranking with distinct scores",
+            )
     restored = inspect(rollback)
     require(
         [(r["id"], r["text"], r["metadata"]) for r in restored]
@@ -237,7 +249,11 @@ def exercise(root, legacy, candidate, model_url):
         "runtime_versions": versions,
         "model_digest": DIGEST,
         "legacy_ids": ids,
-        "legacy_rank_one_matches": [hit == text for hit, text in zip(prior_hits, NOTES)],
+        "legacy_rank_one_matches": [hits[0]["text"] == text for hits, text in zip(prior_hits, NOTES)],
+        "legacy_rollback_rank_one_matches": [
+            hits[0]["text"] == text for hits, text in zip(rollback_hits, NOTES)
+        ],
+        "legacy_scores": [[hit["score"] for hit in hits] for hits in prior_hits],
         "backfill_checked": [batch["progress"]["checked"] for batch in batches],
         "candidate_rank_one_span_counts": span_counts,
         "candidate_correction": {
