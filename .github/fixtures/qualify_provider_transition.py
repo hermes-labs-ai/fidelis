@@ -75,7 +75,9 @@ def prove_candidates(path, ids, digest, *, phase):
     for path_kind in ("canonical_ann", "canonical_exact", "passage_exact", "passage_ann"):
         entries = [event for event in observations if event["phase"] == path_kind]
         if path_kind.startswith("canonical"):
-            assert len(entries) >= len(QUERIES), (path_kind, entries)
+            assert {entry["query"] for entry in entries} == {query for _, query in QUERIES}, (
+                path_kind, entries,
+            )
             assert all(entry["collection"] == "cogito_memory" for entry in entries), entries
             for entry in entries:
                 candidate_ids = set(entry["ids"])

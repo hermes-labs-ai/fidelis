@@ -3,6 +3,7 @@
 import hashlib
 import json
 import sys
+from contextvars import ContextVar
 from pathlib import Path
 
 
@@ -10,8 +11,13 @@ def observe(journal):
     from fidelis.passage_index import PassageIndex
     from fidelis.server import main
 
+    active_query = ContextVar("provider_fixture_active_query", default=None)
+
     def record(index, phase, **data):
-        event = {"phase": phase, "provider": index.windows.model_digest, **data}
+        query = active_query.get()
+        if query is None or query == "health canary":
+            return
+        event = {"phase": phase, "provider": index.windows.model_digest, "query": query, **data}
         with journal.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(event) + "\n")
 
@@ -42,11 +48,15 @@ def observe(journal):
         return result
 
     def search(index, *args, **kwargs):
-        result = original_search(index, *args, **kwargs)
-        record(index, "ranked", query=kwargs["query"], hits=[
-            {"id": hit.id, "score_source": hit.score_source} for hit in result.hits
-        ])
-        return result
+        request = active_query.set(kwargs.get("query"))
+        try:
+            result = original_search(index, *args, **kwargs)
+            record(index, "ranked", hits=[
+                {"id": hit.id, "score_source": hit.score_source} for hit in result.hits
+            ])
+            return result
+        finally:
+            active_query.reset(request)
 
     PassageIndex._query = query
     PassageIndex._exact_canonical = exact_canonical
