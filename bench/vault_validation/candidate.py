@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -17,6 +18,10 @@ from .validate import CONTEXT_CHARS, VAULT_HEAD, require
 TAILS = (
     "The superconducting quasar sensor calibration phrase is azure xylophone.",
     "The garden irrigation valve inventory phrase is saffron marigold.",
+)
+QUESTIONS = (
+    "What is the superconducting quasar sensor calibration phrase?",
+    "What is the garden irrigation valve inventory phrase?",
 )
 PREFIX = "  \n" + "The équipe recorded wind speed and altitude.\n" * 900
 
@@ -47,7 +52,51 @@ def wait_for_health(client, version: str, timeout: float = 20.0) -> dict:
         time.sleep(0.05)
 
 
-def check_tail(client, version: str) -> dict:
+def span_context(hit: dict, budget: int) -> tuple[str, int]:
+    """Center on the first returned span without using the question or expected answer."""
+    text = hit["text"]
+    spans = hit.get("matched_spans")
+    require(bool(spans), "missing reader match")
+    first = spans[0]
+    a, b = first["start"], first["end"]
+    require(
+        type(a) is int and type(b) is int and 0 <= a < b <= len(text)
+        and first["text"] == text[a:b],
+        "invalid reader match",
+    )
+    start = max(0, min((a + b - budget) // 2, len(text) - budget))
+    return text[start:start + budget], start
+
+
+def reader_visibility(client, ids, records, stub_reader) -> dict:
+    """Compare two slices of identical rankings on synthetic questions only."""
+    rows = []
+    for question, tail, record_id, record in zip(QUESTIONS, TAILS, ids, records, strict=True):
+        hits = client.request("/query", {"text": question, "limit": 8})["memories"]
+        require(
+            bool(hits) and hits[0]["id"] == record_id and hits[0]["text"] == record,
+            "reader query did not rank the intact target first",
+        )
+        # Reproduce the pinned adapter's join and cut, leaving its arm unchanged.
+        frozen = "\n\n".join(hit["text"] for hit in hits)[:CONTEXT_CHARS]
+        shifted, start = span_context(hits[0], CONTEXT_CHARS)
+        require(len(frozen) == len(shifted) == CONTEXT_CHARS, "unequal reader budgets")
+        phrase = tail.split(" is ")[-1].rstrip(".")
+        require(phrase not in question and phrase not in frozen and tail in shifted, "visibility mismatch")
+        require(
+            phrase not in stub_reader(question, frozen) and phrase in stub_reader(question, shifted),
+            "unexpected synthetic stub output",
+        )
+        rows.append({
+            "frozen_start": 0, "span_start": start, "chars_each": CONTEXT_CHARS,
+            "frozen_sha256": hashlib.sha256(frozen.encode()).hexdigest(),
+            "span_sha256": hashlib.sha256(shifted.encode()).hexdigest(),
+            "frozen_visible": False, "span_visible": True,
+        })
+    return {"check": "synthetic_stub_visibility", "top_k": 8, "rows": rows}
+
+
+def check_tail(client, version: str, *, stub_reader=None) -> dict:
     health = client.health()
     if health.get("store_loaded") is False and health.get("count") == -1:
         client.request("/query", {"text": "synthetic bake-off readiness probe", "limit": 1})
@@ -98,7 +147,7 @@ def check_tail(client, version: str) -> dict:
         require(matching is not None, "retrieval did not surface evidence beyond the reader cap")
         span_bounds.append([matching["start"], matching["end"]])
 
-    return {
+    receipt = {
         "check": "candidate_synthetic_tail",
         "version": version,
         "vault_head": VAULT_HEAD,
@@ -109,6 +158,9 @@ def check_tail(client, version: str) -> dict:
         "tail_starts_at": len(PREFIX),
         "canonical_reader_cap_chars": CONTEXT_CHARS,
     }
+    if stub_reader is not None:
+        receipt["reader_visibility"] = reader_visibility(client, ids, records, stub_reader)
+    return receipt
 
 
 def main() -> None:
@@ -120,7 +172,10 @@ def main() -> None:
     parser.add_argument("--candidate-version", required=True, help="exact candidate health version")
     parser.add_argument("--url", required=True, help="numeric loopback address of disposable store")
     parser.add_argument("--arm", default="fidelis-candidate")
+    parser.add_argument("--compare-reader", action="store_true", help="tail-probe only, synthetic stub")
     args = parser.parse_args()
+    if args.compare_reader and (args.phase != "tail-probe" or os.getenv("BAKEOFF_DRY_RUN") != "1"):
+        parser.error("--compare-reader requires tail-probe and BAKEOFF_DRY_RUN=1")
     harness = args.harness.resolve()
     try:
         require(
@@ -147,7 +202,9 @@ def main() -> None:
         adapter.Fidelis = CandidateFidelis
         if args.phase == "tail-probe":
             client = adapter.Fidelis(args.url)
-            print(json.dumps(check_tail(client, args.candidate_version), indent=2, sort_keys=True))
+            stub = adapter.common._stub_reader if args.compare_reader else None
+            receipt = check_tail(client, args.candidate_version, stub_reader=stub)
+            print(json.dumps(receipt, indent=2, sort_keys=True))
         else:
             sys.argv = [
                 "bakeoff.adapters.fidelis",

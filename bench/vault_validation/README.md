@@ -12,7 +12,7 @@ Vault Memory [PR #30](https://github.com/roborick/hermes-vault-memory/pull/30) a
 
 Run the kit from the root of the Fidelis checkout containing it. Keep run directories and upstream logs on the machine authorized to read the inputs. The upstream runner logs answer excerpts. The read-only validator emits aggregate receipts without question IDs, text or private corpus fingerprints.
 
-## Prepare the released 0.2.0 probe
+## Prepare the pinned 0.2.0 baseline
 
 Set `SCRATCH_DIR` to an absolute local scratch path. Use an existing loopback Ollama instance with `nomic-embed-text:latest` installed. Pre-stage the pinned checkout, model and dependencies for a run without internet access.
 
@@ -27,7 +27,7 @@ git -C "$VAULT" fetch origin refs/pull/30/head
 git -C "$VAULT" switch --detach "$VAULT_HEAD"
 test "$(git -C "$VAULT" rev-parse HEAD)" = "$VAULT_HEAD"
 
-python3 -m venv "$RUN_ROOT/release"
+python3.12 -m venv "$RUN_ROOT/release"
 RELEASE_PY="$RUN_ROOT/release/bin/python"
 "$RELEASE_PY" -m pip install \
   'fidelis-memory==0.2.0' 'mem0ai==2.2.1' 'ollama==0.6.5'
@@ -41,9 +41,41 @@ RELEASE_PY="$RUN_ROOT/release/bin/python"
 
 Record Ollama version, model tag and digest, dimensions and the two suffix controls. In the original run, changing the suffix changed the short embeddings and left the long embeddings equal at 2,048 reported tokens. The probe hooks observe the synchronous /store path. [Pinned probe source](https://github.com/roborick/hermes-vault-memory/blob/8a1a2d03ef6beeb5db0ef201dfba783efcec7a5f/bakeoff/check_fidelis.py)
 
+## Install the public 0.3.0rc2 candidate
+
+Use Python 3.12 for both environments. Keep the 0.2.0 harness and its pinned
+dependencies above for every adapter invocation. Only the candidate server
+runs from the [0.3.0rc2 wheel](https://pypi.org/project/fidelis-memory/0.3.0rc2/#files).
+Run the following from the Fidelis checkout in the same shell. This checks
+the downloaded wheel before installation and stops on a mismatch.
+
+~~~sh
+set -eu
+python3.12 -m venv "$RUN_ROOT/preview"
+PREVIEW_PY="$RUN_ROOT/preview/bin/python"
+"$PREVIEW_PY" -m pip download --only-binary=:all: --no-deps \
+  --dest "$RUN_ROOT" 'fidelis-memory==0.3.0rc2'
+WHEEL="$RUN_ROOT/fidelis_memory-0.3.0rc2-py3-none-any.whl"
+"$PREVIEW_PY" - "$WHEEL" <<'PYTHON'
+import hashlib, pathlib, sys
+digest = hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest()
+if digest != "6281f3b389780a07f7563d2a5a7ce7becfb370097697bb8cdba8548cc719ffca":
+    raise SystemExit("unexpected Fidelis wheel")
+PYTHON
+"$PREVIEW_PY" -m pip install "$WHEEL"
+FIDELIS_SERVER="$RUN_ROOT/preview/bin/fidelis-server"
+ARM=fidelis-candidate
+VERSION=0.3.0rc2
+~~~
+
 ## Run the synthetic adapter checks
 
-Start a separate server for each arm, with a new service directory and an unused numeric loopback port. In a dedicated terminal, set `FIDELIS_SERVER` to `$RUN_ROOT/release/bin/fidelis-server` for 0.2.0, or the executable installed from the exact candidate artifact for the candidate. Retain the candidate Git commit and artifact hash with its receipt.
+Start a separate server for each arm, with a new service directory and an unused numeric loopback port. In a dedicated server terminal, set `RUN_ROOT` to the same absolute path,
+`PORT` to the unused port and `FIDELIS_SERVER` to
+`$RUN_ROOT/release/bin/fidelis-server` for 0.2.0 or
+`$RUN_ROOT/preview/bin/fidelis-server` for 0.3.0rc2. If your loopback Ollama
+uses a different port, change the embedding URL in the JSON below. Retain
+the kit commit, wheel hash and embedding model digest with the receipt.
 
 ~~~sh
 SERVICE=$(mktemp -d "$RUN_ROOT/service.XXXXXX")
@@ -55,7 +87,7 @@ env -i PATH="$PATH" HOME="$SERVICE/home" \
   MEM0_DIR="$SERVICE/mem0" FIDELIS_QUEUE_DIR="$SERVICE/queue" \
   MEM0_TELEMETRY=False ANONYMIZED_TELEMETRY=False \
   FIDELIS_RETRIEVAL_TELEMETRY=0 NO_PROXY=127.0.0.1 \
-  "$FIDELIS_SERVER" --config "$SERVICE/fidelis.json" --port "$PORT"
+  "$FIDELIS_SERVER" --host 127.0.0.1 --config "$SERVICE/fidelis.json" --port "$PORT"
 ~~~
 
 In the harness terminal set `ARM=fidelis` for the release or `ARM=fidelis-candidate` for the candidate. Set `URL` to the matching loopback endpoint. Use a fresh run directory for each arm.
@@ -82,12 +114,12 @@ For 0.2.0 use the unmodified upstream adapter.
 VERSION=0.2.0
 ~~~
 
-For a candidate, set `VERSION` to its exact /health version. The bridge verifies the clean upstream pin, configures the expected server version and waits up to 20 seconds for an explicitly pending candidate health refresh. Queued writes and settled degradation fail the check. It uses the pinned adapter's store, query, corpus checks, output schema and reader conditions. The adapter stores one verbatim record per episode and passes up to eight ranked full records to the shared reader with a 33,000-character cap.
+For the preview, keep `ARM=fidelis-candidate` and `VERSION=0.3.0rc2`. The bridge verifies the clean upstream pin, configures the expected server version and waits up to 20 seconds for an explicitly pending candidate health refresh. Queued writes and settled degradation fail the check. It uses the pinned adapter's store, query, corpus checks, output schema and reader conditions. The adapter stores one verbatim record per episode and passes up to eight ranked full records to the shared reader with a 33,000-character cap.
 
 ~~~sh
 for phase in ingest ask; do
   "$RELEASE_PY" -m bench.vault_validation.candidate "$phase" \
-    --harness "$VAULT" --candidate-version "$VERSION" --url "$URL" --arm "$ARM" || break
+    --harness "$VAULT" --candidate-version "$VERSION" --url "$URL" --arm "$ARM" || exit 1
 done
 ~~~
 
@@ -102,14 +134,33 @@ Finish either dry run with the pinned stub judge and verify full coverage. Stop 
   --arm "$ARM" --expected-version "$VERSION"
 ~~~
 
-Run the **candidate tail probe** on another candidate server with its own empty store, new `BAKEOFF_DIR` and dedicated `URL`. This probe runs over HTTP without a reader or judge. Stop its server when it finishes.
+Run the **candidate tail probe** on another candidate server with its own empty store, new `BAKEOFF_DIR` and dedicated `URL`. The optional
+`--compare-reader` step uses only the pinned extractive stub. Omit that flag
+for the original retrieval-only probe. Stop the dedicated server afterward.
 
 ~~~sh
-"$RELEASE_PY" -m bench.vault_validation.candidate tail-probe \
+export BAKEOFF_DRY_RUN=1
+BAKEOFF_DIR=$(mktemp -d "$RUN_ROOT/tail.XXXXXX")
+export BAKEOFF_DIR
+"$RELEASE_PY" -m bench.vault_validation.candidate tail-probe --compare-reader \
   --harness "$VAULT" --candidate-version "$VERSION" --url "$URL"
 ~~~
 
-The tail probe checks whether long evidence can affect ranking and reach the caller via its exact matched span. The unchanged reader cap can still cut off the supporting tail in a correctly retrieved full record. Score a span-aware reader as a separate arm with the same reader prompt, budget and judge. Keep synthetic plumbing and tail receipts separate from QA results.
+Two synthetic records share a 40,503-character prefix. The retrieval probe
+queries the full tail sentences. The reader check asks two separate questions
+without the answer phrases and requests eight results. For each question it
+uses the same ranking twice. First it joins the intact turns and takes the
+first 33,000 characters, as the frozen adapter does. Then it takes exactly
+33,000 characters around the first match in the top record, shifting the
+slice at record boundaries. The receipt includes the offsets and hashes of
+both slices.
+
+With the public preview and `nomic-embed-text:latest` digest
+`0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f`,
+both target records ranked first. Neither answer was visible in the initial
+slice. Both appeared in the shifted slices and the extractive stub returned
+them. This checks visibility on two fixtures only. The frozen arm is
+unchanged. Evaluate a span-aware reader separately before making QA claims.
 
 ## Run the owner's original frozen corpus
 

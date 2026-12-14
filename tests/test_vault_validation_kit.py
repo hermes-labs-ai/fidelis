@@ -321,3 +321,52 @@ def test_owner_validation_leaves_scoring_and_abstentions_to_upstream(sample, mon
     assert evidence["abstention_reader_grades"] == 1
     assert evidence["raw_label_counts"] == {"correct": 7, "missed": 1}
     assert "qa_percent" not in evidence
+
+
+def test_equal_budget_reader_visibility():
+    class ReaderCandidate(FakeCandidate):
+        def request(self, endpoint, payload):
+            if endpoint == "/query" and payload["text"] in candidate.QUESTIONS:
+                assert payload["limit"] == 8
+                i = candidate.QUESTIONS.index(payload["text"])
+                return super().request(endpoint, {"text": candidate.TAILS[i]})
+            return super().request(endpoint, payload)
+
+    lengths = []
+
+    def stub(question, text):
+        lengths.append(len(text))
+        tail = candidate.TAILS[candidate.QUESTIONS.index(question)]
+        return tail if tail in text else "unknown"
+
+    result = candidate.check_tail(ReaderCandidate(), "test-version", stub_reader=stub)
+    rows = result["reader_visibility"]["rows"]
+    assert lengths == [33_000] * 4
+    assert [row["span_start"] for row in rows] == [7871, 7836]
+    assert all(row["frozen_sha256"] != row["span_sha256"] for row in rows)
+    with pytest.raises(ValueError, match="unexpected synthetic stub"):
+        candidate.check_tail(ReaderCandidate(), "test-version", stub_reader=lambda *_: "unknown")
+
+
+def test_span_context_uses_first_match_and_rejects_unverified_text():
+    hit = {"text": "abcdefghij", "matched_spans": [
+        {"start": 2, "end": 4, "text": "cd"},
+        {"start": 7, "end": 9, "text": "hi"},
+    ]}
+    assert candidate.span_context(hit, 4) == ("bcde", 1)
+    hit["matched_spans"][0]["text"] = "hi"
+    with pytest.raises(ValueError, match="invalid reader match"):
+        candidate.span_context(hit, 4)
+
+
+def test_reader_comparison_requires_explicit_dry_run(monkeypatch):
+    import sys
+
+    monkeypatch.delenv("BAKEOFF_DRY_RUN", raising=False)
+    monkeypatch.setattr(sys, "argv", [
+        "candidate", "tail-probe", "--compare-reader", "--harness", ".",
+        "--candidate-version", "0.3.0rc2", "--url", "http://127.0.0.1:1",
+    ])
+    with pytest.raises(SystemExit) as exc:
+        candidate.main()
+    assert exc.value.code == 2
