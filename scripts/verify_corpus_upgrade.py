@@ -1,4 +1,4 @@
-"""Check a 0.2.2 backup, migration to the installed candidate, and rollback."""
+"""Check a 0.2.2 backup, migration to a specified candidate wheel, and rollback."""
 
 from __future__ import annotations
 
@@ -18,7 +18,6 @@ from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
-CANDIDATE_VERSIONS = ("0.3.0rc2", "0.3.0")
 MODEL = "nomic-embed-text"
 DIGEST = "0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f"
 TAILS = (
@@ -55,9 +54,9 @@ def clean_env(home):
 
 
 def command(python, home, *args):
-    env = clean_env(home)
     result = subprocess.run(
-        [python, *args], env=env, cwd=home, text=True, capture_output=True, timeout=100,
+        [python, "-I", *args], env=clean_env(home), cwd=home, text=True,
+        capture_output=True, timeout=100,
     )
     require(result.returncode == 0, result.stderr.strip() or result.stdout.strip())
     return json.loads(result.stdout)
@@ -65,7 +64,7 @@ def command(python, home, *args):
 
 def identity(python, home, version):
     packages = command(
-        python, home, "-I", "-c",
+        python, home, "-c",
         "import fidelis, importlib.metadata as m, json, platform; "
         "print(json.dumps({'python':platform.python_version(), 'module':fidelis.__version__, "
         "**{p:m.version(p) for p in ('fidelis-memory','chromadb','mem0ai','ollama')}}))",
@@ -131,7 +130,7 @@ def exercise(root, legacy, candidate, model_url, candidate_version):
     versions = [identity(legacy, root, "0.2.2"), identity(candidate, root, candidate_version)]
 
     def corpus(*args):
-        return command(candidate, root, "-I", "-m", "fidelis.cli", "corpus", *args)
+        return command(candidate, root, "-m", "fidelis.cli", "corpus", *args)
 
     def inspect(store):
         return corpus(
@@ -161,7 +160,7 @@ def exercise(root, legacy, candidate, model_url, candidate_version):
     baseline = snapshot(legacy_store, "baseline-backup")
     upgraded = recover(baseline, "upgrade")
     backfill_args = (
-        "-I", "-m", "fidelis.cli", "embedding-backfill", "--store", upgraded,
+        "-m", "fidelis.cli", "embedding-backfill", "--store", upgraded,
         "--collection", "cogito_memory", "--user-id", "agent", "--model", MODEL,
         "--model-digest", DIGEST, "--batch-size", "1", "--ollama-url", model_url,
     )
@@ -269,7 +268,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--legacy-python", required=True)
     parser.add_argument("--candidate-python", required=True)
-    parser.add_argument("--candidate-version", choices=CANDIDATE_VERSIONS, default="0.3.0rc2")
+    parser.add_argument("--candidate-version", default="0.3.0")
     parser.add_argument("--ollama-url", required=True)
     parser.add_argument("--scratch", required=True, type=Path)
     args = parser.parse_args()

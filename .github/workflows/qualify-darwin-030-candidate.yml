@@ -12,8 +12,8 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 20
     env:
-      PRODUCT_SOURCE: 9e4aa7744d8867516ffcff5b8b10790966a29950
-      CANDIDATE_VERSION: "0.3.0rc2"
+      PRODUCT_SOURCE: d013077d8b7828968a048e19970a1b01c15601e4
+      CANDIDATE_VERSION: "0.3.0"
     defaults:
       run:
         shell: bash
@@ -42,30 +42,36 @@ jobs:
           python -m venv "$work/build"
           "$work/build/bin/python" -m pip install --require-hashes --only-binary=:all: \
             -r "$work/source/.github/release-requirements.txt"
-          export SOURCE_DATE_EPOCH
-          SOURCE_DATE_EPOCH="$(git show -s --format=%ct "$PRODUCT_SOURCE")"
+          unset SOURCE_DATE_EPOCH
+          printf '%s\n' "Hatch defaults, matching the release workflow" > receipts/timestamp-policy.txt
           "$work/build/bin/python" -m build --no-isolation --outdir "$work/dist" "$work/source"
           "$work/build/bin/python" -m twine check "$work/dist/"*
           (cd "$work/dist" && shasum -a 256 -- *) > receipts/SHA256SUMS.candidate
           candidate_wheel="fidelis_memory-$CANDIDATE_VERSION-py3-none-any.whl"
-          cp -- "$work/dist/$candidate_wheel" receipts/
+          cp -- "$work/dist/"* receipts/
           old=fidelis_memory-0.2.2-py3-none-any.whl
           rc1=fidelis_memory-0.3.0rc1-py3-none-any.whl
+          rc2=fidelis_memory-0.3.0rc2-py3-none-any.whl
           curl --fail --silent --show-error --location --retry 2 --max-time 45 \
             "https://files.pythonhosted.org/packages/d8/e8/5027801165cc381a2b02f4b42c256189e3c2bdce7d7a71e6e08bdc0724c4/$old" \
             -o "$work/old-wheels/$old"
           curl --fail --silent --show-error --location --retry 2 --max-time 45 \
             "https://files.pythonhosted.org/packages/4c/b7/9841a0ec81955be7cd3bdc04359d9c8bad68bb49d082f9b6c0d0c33c8a31/$rc1" \
             -o "$work/old-wheels/$rc1"
+          curl --fail --silent --show-error --location --retry 2 --max-time 45 \
+            "https://files.pythonhosted.org/packages/3f/83/aa37f5b7a1bfa70e1fbf9d1466895a207ff9cbbacde3a52046733f2b8b91/$rc2" \
+            -o "$work/old-wheels/$rc2"
           printf '%s  %s\n' \
             6ce7e16b52d38bdbc35bd1ced2c9bd0d7a68aa6e1cfa0586efde926364278a04 "$old" \
             0038856af3ed94cc8a01231512d110d118479ba34de92fb241d721b7e3c52123 "$rc1" \
+            6281f3b389780a07f7563d2a5a7ce7becfb370097697bb8cdba8548cc719ffca "$rc2" \
             > receipts/SHA256SUMS.predecessors
           (cd "$work/old-wheels" && shasum -a 256 --check "$GITHUB_WORKSPACE/receipts/SHA256SUMS.predecessors")
-          for runtime in legacy rc1 candidate; do
+          for runtime in legacy rc1 rc2 candidate; do
             case "$runtime" in
               legacy) wheel="$work/old-wheels/$old" ;;
               rc1) wheel="$work/old-wheels/$rc1" ;;
+              rc2) wheel="$work/old-wheels/$rc2" ;;
               candidate) wheel="$work/dist/$candidate_wheel" ;;
             esac
             python -m venv "$work/$runtime"
@@ -90,7 +96,7 @@ jobs:
           tar -xzf "$work/$archive" -C "$work/ollama"
           rm -- "$work/$archive"
 
-      - name: Exercise installed first use, both upgrades, rollback, and MCP
+      - name: Exercise installed first use, three upgrades, rollback, and MCP
         run: |
           work="$RUNNER_TEMP/fidelis-fixture"
           mkdir -p "$work/proof" "$work/model-home" "$work/models"
@@ -130,16 +136,21 @@ jobs:
           "$work/candidate/bin/python" scripts/verify_corpus_upgrade.py \
             --legacy-python "$work/legacy/bin/python" --candidate-python "$work/candidate/bin/python" \
             --candidate-version "$CANDIDATE_VERSION" --ollama-url "http://$OLLAMA_HOST" --scratch "$work/proof" | tee receipts/stable-upgrade.json
-          "$work/candidate/bin/python" scripts/verify_preview_upgrade.py \
-            --prior-python "$work/rc1/bin/python" --candidate-python "$work/candidate/bin/python" \
-            --candidate-version "$CANDIDATE_VERSION" --ollama-url "http://$OLLAMA_HOST" --scratch "$work/proof" | tee receipts/preview-upgrade.json
+          for prior in rc1 rc2; do
+            "$work/candidate/bin/python" scripts/verify_preview_upgrade.py \
+              --prior-python "$work/$prior/bin/python" --candidate-python "$work/candidate/bin/python" \
+              --prior-version "0.3.0$prior" --candidate-version "$CANDIDATE_VERSION" \
+              --ollama-url "http://$OLLAMA_HOST" --scratch "$work/proof" | tee "receipts/$prior-upgrade.json"
+          done
           "$work/candidate/bin/python" .github/fixtures/verify_mcp_ubuntu.py \
             "$work/legacy/bin/python" "$work/candidate/bin/python" "http://$OLLAMA_HOST" "$work/proof" \
             "$CANDIDATE_VERSION" \
             | tee receipts/mcp.json
           jq --exit-status '.schema == "fidelis-ubuntu-firstuse-v1"' receipts/firstuse.json
           jq --exit-status '.schema == "fidelis-corpus-upgrade-v1"' receipts/stable-upgrade.json
-          jq --exit-status '.schema == "fidelis-preview-upgrade-v1"' receipts/preview-upgrade.json
+          for prior in rc1 rc2; do
+            jq --exit-status '.schema == "fidelis-preview-upgrade-v1"' "receipts/$prior-upgrade.json"
+          done
           jq --exit-status '.schema == "fidelis-ubuntu-stdio-v1"' receipts/mcp.json
 
       - name: Retain fixture receipts
