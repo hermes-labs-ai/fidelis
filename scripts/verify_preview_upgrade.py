@@ -1,4 +1,4 @@
-"""Prove a temporal corpus survives the published RC1 to RC2 upgrade and rollback."""
+"""Prove a temporal corpus survives upgrading from the published RC1 and rolling back."""
 from __future__ import annotations
 
 import argparse
@@ -12,7 +12,6 @@ from urllib.parse import urlsplit
 from verify_corpus_upgrade import DIGEST, MODEL, api, command, identity, require, server
 
 PRIOR_VERSION = "0.3.0rc1"
-CANDIDATE_VERSION = "0.3.0rc2"
 TAIL = "The chronometer calibration lock opens with a quartz prism."
 ORIGINAL = "The weather report describes mild clouds and a slight breeze. " * 750 + TAIL
 REPLACEMENT = "The chronometer calibration lock now opens with a braided copper key. Revised Δ."
@@ -41,7 +40,7 @@ def historical(call, cutover, ids):
     return hits
 
 
-def exercise(root, prior, candidate, model_url):
+def exercise(root, prior, candidate, model_url, candidate_version):
     url = urlsplit(model_url)
     require(
         url.scheme == "http" and ipaddress.ip_address(url.hostname or "").is_loopback
@@ -53,7 +52,7 @@ def exercise(root, prior, candidate, model_url):
             for row in api(model_url, "api/tags")["models"]),
         "The pinned embedding model is missing",
     )
-    runtime = [identity(prior, root, PRIOR_VERSION), identity(candidate, root, CANDIDATE_VERSION)]
+    runtime = [identity(prior, root, PRIOR_VERSION), identity(candidate, root, candidate_version)]
 
     def corpus(*args):
         return command(candidate, root, "-m", "fidelis.cli", "corpus", *args, local_source=True)
@@ -113,7 +112,7 @@ def exercise(root, prior, candidate, model_url):
         checked == [1, 2, 3] and batches[-1]["coverage"] == "complete_proven_at_backfill",
         "RC1 backfill did not resume through the entire corpus",
     )
-    with server(candidate, root / "rc2", upgraded, model_url, CANDIDATE_VERSION) as call:
+    with server(candidate, root / "rc2", upgraded, model_url, candidate_version) as call:
         require([record(call, x) for x in ids] == before, "RC2 changed stored evidence")
         hits = historical(call, cutover, ids)
         rank_one = hits[0]
@@ -159,13 +158,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prior-python", required=True, type=Path)
     parser.add_argument("--candidate-python", required=True, type=Path)
+    parser.add_argument("--candidate-version", default="0.3.0rc2")
     parser.add_argument("--ollama-url", required=True)
     parser.add_argument("--scratch", required=True, type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="fidelis-preview-upgrade-", dir=args.scratch) as path:
         receipt = exercise(
             Path(path), args.prior_python.absolute(), args.candidate_python.absolute(),
-            args.ollama_url,
+            args.ollama_url, args.candidate_version,
         )
     print(json.dumps(receipt, indent=2))
 

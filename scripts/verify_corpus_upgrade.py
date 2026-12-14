@@ -1,4 +1,4 @@
-"""Check a 0.2.2 backup, migration to 0.3.0rc2, and rollback with public wheels."""
+"""Check a 0.2.2 backup, migration to a specified candidate wheel, and rollback."""
 
 from __future__ import annotations
 
@@ -118,7 +118,7 @@ def server(python, home, store, model_url, version):
                     raise
 
 
-def exercise(root, legacy, candidate, model_url):
+def exercise(root, legacy, candidate, model_url, candidate_version):
     model_url = model_url.rstrip("/")
     url = urlsplit(model_url)
     require(
@@ -131,7 +131,7 @@ def exercise(root, legacy, candidate, model_url):
         any(m["model"] == MODEL + ":latest" and m["digest"] == DIGEST for m in models),
         "The pinned embedding model is missing",
     )
-    versions = [identity(legacy, root, "0.2.2"), identity(candidate, root, "0.3.0rc2")]
+    versions = [identity(legacy, root, "0.2.2"), identity(candidate, root, candidate_version)]
 
     def corpus(*args):
         return command(sys.executable, root, "-m", "fidelis.cli", "corpus", *args, local_source=True)
@@ -179,7 +179,7 @@ def exercise(root, legacy, candidate, model_url):
         "Expected a partial batch followed by complete historical backfill",
     )
     span_counts = []
-    with server(candidate, root / "candidate", upgraded, model_url, "0.3.0rc2") as call:
+    with server(candidate, root / "candidate", upgraded, model_url, candidate_version) as call:
         for text, tail, record_id in zip(NOTES, TAILS, ids):
             hit = call("query", text=tail, limit=1)["memories"][0]
             require(hit["id"] == record_id and hit["text"] == text, "Wrong upgraded rank-one record")
@@ -199,7 +199,7 @@ def exercise(root, legacy, candidate, model_url):
 
     saved = snapshot(upgraded, "post-upgrade-backup")
     candidate_copy = recover(saved, "candidate-recovery")
-    with server(candidate, root / "recovered", candidate_copy, model_url, "0.3.0rc2") as call:
+    with server(candidate, root / "recovered", candidate_copy, model_url, candidate_version) as call:
         old = call("get", id=ids[0])
         fixed = call("get", id=corrected_id)
         unchanged = call("get", id=ids[1])
@@ -272,13 +272,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--legacy-python", required=True)
     parser.add_argument("--candidate-python", required=True)
+    parser.add_argument("--candidate-version", default="0.3.0rc2")
     parser.add_argument("--ollama-url", required=True)
     parser.add_argument("--scratch", required=True, type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="fidelis-upgrade-", dir=args.scratch.resolve()) as root:
         report = exercise(
             Path(root), Path(args.legacy_python).absolute(), Path(args.candidate_python).absolute(),
-            args.ollama_url,
+            args.ollama_url, args.candidate_version,
         )
     print(json.dumps(report, indent=2))
 
