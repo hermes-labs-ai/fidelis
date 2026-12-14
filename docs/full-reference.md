@@ -1,9 +1,9 @@
-# Fidelis Memory 0.3.0rc1 reference
+# Fidelis Memory 0.3.0rc2 reference
 
 ## Install and run
 
 ```bash
-python3 -m pip install "fidelis-memory==0.3.0rc1"
+python3 -m pip install "fidelis-memory==0.3.0rc2"
 ollama pull nomic-embed-text
 fidelis init
 fidelis mcp install --client codex
@@ -13,6 +13,43 @@ Use `fidelis-server` for foreground operation. Default HTTP address:
 `http://127.0.0.1:19420`. Both client and server honor `FIDELIS_PORT` before the
 legacy `COGITO_PORT`. The MCP stdio command is `fidelis mcp serve` (or
 `fidelis-mcp`). It discovers tools without loading the memory store.
+
+## Seed acknowledgements
+
+In 0.3.0rc2, `fidelis seed ./notes --dry-run` lists local file names, chunk
+counts and character counts. It skips network calls, curation, checkpoint
+checks and writes. Counts include previously imported chunks.
+
+Stable 0.2.2 also previews locally. It shows filenames and chunk counts,
+skipping unchanged files unless you pass `--force`. It leaves the checkpoint
+untouched. In 0.2.1, a dry run could send notes to a configured curator.
+
+In the preview, run one import with `fidelis seed ./notes`. Exit 1 means a failure or ambiguous
+legacy checkpoint. Exit 2 means this run queued writes without other failures.
+Queued records belong to the server replay queue. Check `/stats` for pending
+and dead-letter counts. An unchanged rerun can skip those submissions, so an
+exit of 0 on a later run cannot prove that replay succeeded. Keep the printed
+queue ID. Only after confirming that specific write failed replay and is absent
+from the store, run the original import with `--retry-queued ID`. This resends
+only that receipt. A successful replay followed by manual resubmission could
+duplicate the record. Keep the same inputs, modification times, mode, user and
+destination. For curated facts this reads the original matching local dead
+letter from `$FIDELIS_QUEUE_DIR/dead` (default `~/.cogito/queue/dead`) without
+calling the model again. If the file is missing or mismatched, recovery fails.
+The original dead letter remains in place. Never replay it again after success.
+
+The command serializes writers sharing a home and scopes new checkpoints to
+the server URL and configured user. Verify the running server uses that user.
+Use distinct homes for different stores behind the same URL. When an older
+acknowledgement lacks a destination, check the original notes, mode, store
+and queue. Use `--adopt-legacy` only if the matching files and verbatim chunks
+were already accepted here. Other chunks may still be sent. Use
+`--resend-legacy` to permit repeat submission instead. Both retain old entries.
+`--force` rescans unchanged files and still skips acknowledged items. Unchanged
+files adopted from older versions always skip because individual fact receipts
+may be unavailable. Retry an unchanged
+batch to send unconfirmed items. A crash before checkpoint save, a lost
+response or a different curation result can still cause duplicate writes.
 
 ## Record model
 
@@ -49,6 +86,10 @@ Retrieval requests accept `as_of` as an ISO-8601 timestamp. The normal current
 view retains historical records with explicit labels; callers should inspect
 status, not assume every hit is current. Limits bound the result count.
 
+Health samples `index_lag` in the background when Chroma supplies a native
+pending-index count. The field is `null` while the metric is unknown or
+unavailable. Fidelis's own queued writes still appear in `queued`.
+
 Example correction through HTTP:
 
 ```json
@@ -76,6 +117,95 @@ Human-readable output includes stable IDs, record text, timestamps, temporal
 status, sources, and correction links when present. Add `--raw` to either
 command to print the service JSON payload for scripting. An unavailable service,
 invalid request, or unknown record exits nonzero with an explicit error.
+
+## Backfill existing embedding coverage
+
+The command is available in builds that list `embedding-backfill` in
+`fidelis --help`. To use it from a source checkout, install that checkout in
+an isolated Python 3.10 or newer environment with `python -m pip install .`.
+The offline command uses the macOS and Linux store lease. Use matching builds
+of the service and MCP client when upgrading.
+
+New verbatim writes use strict embedding windows. Existing records may have a
+vector derived from a prefix of the original text. The offline backfill checks
+the old vectors against the configured embedding model and writes any needed
+passage vectors into a model-revision-specific Chroma collection. It preserves
+canonical text, IDs, vectors, metadata, and recorded and validity times.
+
+Stop the Fidelis service, queue writers, and any direct Chroma clients using the
+target before inspecting or applying. Back up the stopped store directory
+with all Chroma files, its temporal sidecar, and the queue. Run the procedure
+on a disposable copy first.
+The current Fidelis server holds a lease that blocks the command while it is
+using the store. Older servers and direct Chroma clients require a confirmed
+shutdown. The command refuses a pending SQLite journal or metadata write queue.
+Complete any required Chroma schema upgrade separately before backfilling.
+
+Use the configured collection name, storage namespace, and Ollama embedding
+model. Get the complete model digest from the local Ollama `/api/tags` response.
+Supply the target path explicitly. The command reads no Fidelis configuration
+and accepts a loopback Ollama URL with an explicit port. Inspection writes no
+files and makes no embedding calls.
+
+```bash
+fidelis embedding-backfill --store "$store_dir" --collection "$collection" \
+  --user-id "$user_id" --model "$model" --model-digest "$digest" --batch-size 10
+```
+
+Check the reported path and collection ID before using them to apply one batch.
+Use `--ollama-url http://127.0.0.1:PORT` if the configured local endpoint uses a
+different port than 11434.
+
+```bash
+fidelis embedding-backfill --store "$store_dir" --collection "$collection" \
+  --user-id "$user_id" --model "$model" --model-digest "$digest" --batch-size 10 \
+  --apply --expect-collection-id "$collection_id"
+```
+
+Inspection is the default. The default batch size is 10 records, configurable
+from 1 through 100. Repeat the same apply command
+until `has_more` is false. JSON output reports saved progress, newly indexed
+records, existing indexed records, and verified matching canonical vectors.
+If a record fails, the command exits nonzero and reports its ID and failure
+class. It resumes at that record after the failure is resolved. Committed
+passages can be reused after interruption. A source or derived change within
+the selected namespace invalidates its checkpoint. Model revisions and
+namespaces have independent checkpoints.
+
+A recorded lexical gap or a missing sidecar from a previous scan triggers
+a scoped lexical rebuild on apply. The gap clears after all rows with usable
+text have been checked. Rows with blank or missing text stay in the dense
+coverage count as unindexable. Inspection and apply show whether a gap remains
+under `lexical_repair_pending`. If the lexical database is unreadable, stop all
+clients and move the exact file reported as `lexical_sidecar` in inspection
+along with any of its `-journal`, `-wal`, and `-shm` files into a separate
+backup directory. Then apply again to rebuild that namespace's sidecar.
+
+`complete_proven_at_backfill` reports that a scan verified every record in the
+selected namespace for that specific source snapshot and model revision.
+`partial` may include records with missing or blank text, reported under
+`progress.unindexable`. When the Chroma file changes, the service can
+revalidate the selected namespace from its record and passage metadata.
+Changes confined to another namespace can preserve this proof. A scoped
+change or an unavailable check returns live coverage to `legacy_unverified`.
+Stop the service and rerun the same apply command to refresh a receipt.
+When the selected scope still matches, applying can refresh the receipt
+without re-embedding any record. The original vector's model identity is
+generally unknown. Matching a newly computed strict vector verifies that it
+can serve the current embedding revision.
+
+If the configured model's vector dimensions differ from the existing canonical
+collection, backfilled passage hits can still be retrieved and records still
+open by ID. Recall reports partial coverage because the canonical vector index
+is incompatible. New writes targeting that collection follow the queued-write
+path on dimension errors. Continue using a compatible model for normal writes
+to that collection.
+
+Restore the complete pre-backfill backup with all clients stopped if a rollback
+is required. Restoring the backup also rolls back any writes made since it was
+taken. Keep the temporal sidecar and queue in sync with the store and follow
+the [upgrade and rollback instructions](releases/0.3.0rc2.md#upgrade-and-rollback)
+when also changing the installed Fidelis version.
 
 ## Write acknowledgements
 
@@ -141,6 +271,10 @@ Exactly six tools are exposed: `fidelis_recall`, `fidelis_store`,
 - Recall requires `query`, defaults to `limit:5`, and accepts `mode:"fast"` or
   `mode:"thorough"`. Fast calls `/query`; thorough calls `/recall_hybrid` with
   `tier:"zero_llm"`. It does not silently escalate to a generative model.
+  If the rendered recall exceeds 64 KiB, the tool returns an exact matching
+  excerpt with its character offset and record ID where available. A clipped
+  record without a matched span is labeled as a record prefix. Use
+  `fidelis_get` with the ID for the full verbatim record.
 - Store accepts `text` and optional temporal/source metadata.
 - Correct takes the old `id` and replacement `text`. Already-superseded IDs are
   refused unless the caller explicitly chooses `force:true`.
@@ -159,6 +293,31 @@ The default MCP path is a bounded vector search, followed by temporal/status
 handling. It uses the local `nomic-embed-text` model; zero-LLM means no generative
 model, not an absence of learned embeddings or local compute.
 
+Long records use overlapping strict embedding windows. Search groups matching
+windows by record ID and returns canonical text and provenance. When present,
+`matched_spans` give the exact source text and zero-based, end-exclusive Unicode
+character offsets into that record.
+
+Persistent local stores also use an exact lexical candidate search when the
+requested namespace's sidecar is available. This includes short-only
+namespaces and applies across embedding revisions. The private SQLite sidecar
+lives inside the store directory and has one file per canonical collection
+and namespace. It holds record IDs, source digests, offsets, and salted
+digests of normalized terms and adjacent terms. Include it in the store
+backup and protect it like other derived memory data.
+
+Normal writes, including replayed writes, commit the canonical record and
+its dense retrieval coverage before attempting lexical postings. A lexical
+failure leaves the write usable through dense retrieval and records a
+namespace-scoped gap for later repair. A private journal records pending
+lexical work before a canonical mutation. An interruption leaves a detectable
+gap even when the lexical database can still be read. The journal contains
+no record text or IDs. Backfill populates postings while
+checking strict windows for older records. Its embedding checkpoint tracks
+vector coverage independently of the lexical files. Search validates the
+returned offsets and source digest against the canonical record before
+using a lexical hit.
+
 Thorough retrieval assembles candidates using multiple dense subqueries and,
 with the `hybrid` extra, applies BM25 within that candidate pool. It merges
 rankings through reciprocal rank fusion; BM25 does not independently search
@@ -166,12 +325,42 @@ the entire corpus. Without
 BM25 the dense path remains available. Install the extra with:
 
 ```bash
-python3 -m pip install "fidelis-memory[hybrid]==0.3.0rc1"
+python3 -m pip install "fidelis-memory[hybrid]==0.3.0rc2"
 ```
 
 Legacy optional filter/flagship tiers can call configured model endpoints. They
 are not the default MCP modes. Historical benchmarks of those pipelines must
 not be attributed to the redesigned fast path. Full QA evaluation is deferred.
+
+## Retrieval coverage
+
+JSON recall responses may include a `retrieval_coverage` object. Coverage
+describes the current bounded operation and, separately, the result of any
+historical backfill for the active snapshot.
+
+| Field | Values and interpretation |
+| --- | --- |
+| `query_coverage` | `complete` means the planned searches and ranking completed within bounds. `partial` indicates a limit or degraded step. `failed` means candidate search failed. `not_run` indicates no search ran. |
+| `aggregate_coverage` | Combines query execution with the history proof. An unverified or partial historical scope makes an otherwise complete query partial overall. |
+| `candidate_search` | `ok`, `candidate_budget_exhausted`, `failed`, or `not_run`. |
+| `rerank` | `ok`, `partial`, `failed`, or `not_run`. |
+| `failed_probes` | Number of candidate probes that failed. |
+| `historical_index` | `legacy_unverified` without a current scope receipt, `partial` for an incomplete scan, or `complete_proven_at_backfill`. See the [offline backfill procedure](#backfill-existing-embedding-coverage). |
+| `canonical_embedding` | `available` or `incompatible`. An incompatible legacy vector index can still supply canonical records by ID while partial retrieval uses eligible passage vectors and scoped lexical postings. |
+| `passage_search` | `available`, `unavailable`, or `not_run`. If the passage index is unavailable, available canonical and lexical hits remain eligible and query coverage is partial. |
+| `sparse_search` | `ok`, `incomplete`, `budget_exhausted`, `failed`, or `not_run` for exact lexical candidate search. `incomplete` records a write or cleanup gap. A gap, failure or budget limit makes query coverage partial. |
+
+A complete bounded search may return zero hits. Treat returned evidence as
+selected material and use its provenance and temporal status to assess it. MCP
+recall reports search failures as tool errors and surfaces partial coverage
+in its text. Structured inquiries can report `retrieval_unavailable` or
+`retrieval_incomplete`.
+
+A write with `embedding_coverage: "verified_at_write"` covered that record
+with strict embeddings for the active revision. A verified retry with the
+same ID refreshes its passage index and preserves its canonical record and
+vector. Historical coverage requires a separate active-revision backfill
+receipt for the namespace.
 
 ## Local configuration and boundaries
 
@@ -187,19 +376,28 @@ selects an explicit JSON config; otherwise `.cogito.json` then
 - `COGITO_EMBED_MODEL`: embedding model; keep one model per collection.
 - `FIDELIS_RETRIEVAL_TELEMETRY_LOG`: optional retrieval diagnostics location.
 
+Run one writable Fidelis server per store directory. On macOS and Linux the
+server takes an exclusive lease on the resolved path, including paths reached
+through symlinks. Connect multiple CLI or MCP clients to that server. For a
+separate server, choose a separate `COGITO_STORE_PATH`, `FIDELIS_QUEUE_DIR`,
+and port. During restarts, wait for the old server process to exit before
+starting its replacement. The operating system releases the lease on exit.
+Stop older servers and direct embedded Chroma clients before opening the same
+directory. [Chroma deployment constraints](https://cookbook.chromadb.dev/core/system_constraints/)
+
 Never expose the local HTTP service to untrusted networks. Local data is not
 application-encrypted. Back up the entire configured store and queue before an
 upgrade; preserve the old environment for rollback. See [SECURITY.md](../SECURITY.md).
 
 ## Native Gemini extension
 
-For stable 0.2.0, follow the [four-tool setup](../README.md#connect-an-agent).
-For the six-tool 0.3.0rc1 preview, run the matching local service and put
+For stable 0.2.2, follow the [four-tool setup](../README.md#connect-an-agent).
+For the six-tool 0.3.0rc2 preview, run the matching local service and put
 `uvx` on your PATH. Use this extension as your only Fidelis registration
 in Gemini.
 
 ```sh
-gemini extensions install https://github.com/hermes-labs-ai/fidelis --ref=v0.3.0rc1
+gemini extensions install https://github.com/hermes-labs-ai/fidelis --ref=v0.3.0rc2
 ```
 
-`gemini-extension.json` pins the same PyPI package as the MCP registry manifest.
+`gemini-extension.json` pins the same PyPI package as this checkout’s server.json. The public MCP Registry stays on stable 0.2.2.

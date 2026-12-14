@@ -11,7 +11,6 @@ PUBLIC_SURFACES = (
     ROOT / "agents.md",
     ROOT / "docs" / "full-reference.md",
 )
-RELEASE_NOTES = ROOT / "docs" / "releases" / "0.3.0rc1.md"
 
 
 def _package_version() -> str:
@@ -53,7 +52,7 @@ def test_python_and_citation_versions_match_package():
 def test_current_release_notes_and_container_metadata_track_package_version():
     """Bind release-facing, non-historical surfaces to the package version."""
     version = _package_version()
-    notes = RELEASE_NOTES.read_text()
+    notes = (ROOT / "docs" / "releases" / f"{version}.md").read_text()
     assert notes.startswith(f"<!-- release-version: {version} -->\n")
     assert f"# Fidelis Memory {version} " in notes
     assert f'fidelis-memory=={version}' in notes
@@ -70,10 +69,19 @@ def test_registry_manifest_pins_the_released_distribution():
     assert package["version"] == manifest["version"] == _package_version()
     assert package["registryType"] == "pypi"
     assert package["runtimeHint"] == "uvx"
-    assert package["runtimeArguments"] == [
-        {"type": "named", "name": "--from", "value": f'fidelis-memory=={package["version"]}'}
+    # Registry clients insert the distribution launcher before package arguments.
+    # An explicit --from or executable here would duplicate it in VS Code.
+    assert package["identifier"] == "fidelis-memory"
+    assert "runtimeArguments" not in package
+    assert "environmentVariables" not in package
+    assert "registryBaseUrl" not in package
+    assert package["packageArguments"] == [
+        {"type": "positional", "value": "mcp"},
+        {"type": "positional", "value": "serve"},
     ]
-    assert [arg["value"] for arg in package["packageArguments"]] == ["fidelis", "mcp", "serve"]
+    scripts = (ROOT / "pyproject.toml").read_text().split("[project.scripts]")[1].split("\n[")[0]
+    for name in ("fidelis", package["identifier"]):
+        assert f'{name} = "fidelis.cli:main"' in scripts.splitlines()
 
 
 def test_release_surfaces_do_not_recycle_historical_scores():
@@ -86,3 +94,15 @@ def test_release_surfaces_do_not_recycle_historical_scores():
 def test_readme_scopes_no_telemetry_claim_to_documented_defaults():
     readme = (ROOT / "README.md").read_text()
     assert "no outbound network calls" not in readme
+
+
+def test_preview_install_guides_and_experimental_formula_share_the_package_pin():
+    version = _package_version()
+    expected = f"fidelis-memory=={version}"
+    commands = re.findall(r'uvx --from "([^"]+)"', (ROOT / "claude-plugin/README.md").read_text())
+    assert commands and set(commands) == {expected}
+    formula = (ROOT / "Formula/fidelis.rb").read_text()
+    assert f'tag: "v{version}"' in formula
+    assert f'version "{version}"' in formula
+    license_id = re.search(r'^license = "([^"]+)"', (ROOT / "pyproject.toml").read_text(), re.MULTILINE)
+    assert license_id and f'license "{license_id.group(1)}"' in formula
