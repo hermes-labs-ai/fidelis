@@ -1,6 +1,8 @@
 """
 fidelis CLI
 
+  fidelis demo                       try one note in a temporary store
+  fidelis doctor                     check local setup and model availability
   fidelis init                       install + start service (launchd/systemd)
   fidelis watch  ~/notes             auto-ingest a directory
   fidelis mcp install                wire Claude Code MCP integration
@@ -36,6 +38,7 @@ import urllib.error
 import urllib.request
 
 from fidelis import __version__
+from fidelis.config import DEFAULT_EMBED_MODEL, DEFAULT_OLLAMA_URL
 
 
 def _base_url() -> str:
@@ -411,6 +414,18 @@ def cmd_health(args):
     print(f"status: {status}  |  memories: {count}  |  version: {version}  |  calibrated: {calibrated}  |  snapshot: {has_snapshot}")
 
 
+def cmd_doctor(args):
+    from fidelis.diagnostics import doctor
+
+    raise SystemExit(doctor(_base_url(), args.config))
+
+
+def cmd_demo(args):
+    from fidelis.demo import cmd_demo as run
+
+    raise SystemExit(run(args))
+
+
 def cmd_capabilities(args):
     print(json.dumps(_get("/capabilities"), indent=2, sort_keys=True))
 
@@ -709,6 +724,15 @@ def main():
     # health
     p_health = sub.add_parser("health", help="Check server health")
     p_health.set_defaults(func=cmd_health)
+
+    p_doctor = sub.add_parser("doctor", help="Check local service and embedding setup")
+    p_doctor.add_argument("--config", help="Configuration used by the server")
+    p_doctor.set_defaults(func=cmd_doctor)
+
+    p_demo = sub.add_parser("demo", help="Try an exact store and recall in a temporary installation")
+    p_demo.add_argument("--ollama-url", default=os.environ.get("COGITO_OLLAMA_URL", DEFAULT_OLLAMA_URL))
+    p_demo.add_argument("--model", default=os.environ.get("COGITO_EMBED_MODEL", DEFAULT_EMBED_MODEL))
+    p_demo.set_defaults(func=cmd_demo)
 
     p_capabilities = sub.add_parser(
         "capabilities",

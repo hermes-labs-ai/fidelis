@@ -1831,7 +1831,7 @@ def main():
     args = parser.parse_args()
 
     cfg = load(args.config)
-    if args.port:
+    if args.port is not None:
         cfg["port"] = args.port
 
     if os.name != "posix":
@@ -1941,7 +1941,7 @@ def _serve(cfg: dict, host: str, *, keep_lease: threading.Event | None = None) -
         signal.signal(signal.SIGTERM, _shutdown)
         signal.signal(signal.SIGINT, _shutdown)
         replay_thread.start()
-        print(f"[fidelis] Listening on {host}:{port}", flush=True)
+        print(f"[fidelis] Listening on {host}:{httpd.server_port}", flush=True)
         httpd.serve_forever()
     finally:
         # Stop accepting requests and give queue replay its shutdown window.

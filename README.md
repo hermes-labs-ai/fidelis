@@ -21,7 +21,8 @@ A project summary might say “billing migration rolled back.” The original no
 | Task | Route |
 | --- | --- |
 | Inspect retrieval without installing anything | [Saved browser results](https://hermes-labs.ai/fidelis#trace) |
-| Save and retrieve a local note | [Stable 0.2.2](#try-it-with-one-note), then [connect your agent](#connect-an-agent) |
+| Try one note in a disposable store | [Local trial from this checkout](#try-it-with-one-note) |
+| Save notes across sessions | [Stable 0.2.2](#set-up-a-persistent-installation), then [connect your agent](#connect-an-agent) |
 | Try correction history and validity dates | [0.3.0rc2 preview](#try-the-030rc2-preview) in a separate setup |
 
 **Try it in your browser.** Can a reader pick the wrong sentence even when the right note ranks first? [Inspect 28 synthetic cases from a saved run](https://hermes-labs.ai/fidelis#trace) and compare the reader’s answers with the source notes. [Open in Colab](https://colab.research.google.com/github/hermes-labs-ai/fidelis/blob/main/examples/when-retrieval-succeeds.ipynb) and run the cells to inspect saved results from an independent memory-bench run with Fidelis 0.2.0. No local installation or model is needed. [Preview the notebook on GitHub](examples/when-retrieval-succeeds.ipynb).
@@ -29,6 +30,26 @@ A project summary might say “billing migration rolled back.” The original no
 **Compare local retrieval with BM25.** [Replay six synthetic turns](examples/landscape/) with Fidelis 0.2.0 and the Agent Infrastructure Landscape benchmark’s lexical baseline. Inspect which move each retriever surfaces and what it returns for a question the conversation never answers. Requires local Ollama.
 
 ## Try it with one note
+
+Start a local Ollama service, then run these commands from this checkout in a
+Python 3.10+ virtual environment on macOS or Ubuntu.
+
+```bash
+ollama pull nomic-embed-text
+python -m pip install .
+fidelis demo
+```
+
+The demo starts a temporary loopback service and writes one synthetic note.
+It checks the returned record ID and exact recalled text, prints the note,
+then stops the service and removes the temporary store.
+
+For a service installed from this checkout, `fidelis doctor` reports the
+selected port, package compatibility, and embedding model availability.
+Use `fidelis doctor --config PATH` when your server starts from a custom
+configuration. The demo accepts `--ollama-url` for a custom loopback endpoint.
+
+## Set up a persistent installation
 
 Run this quickstart only on a setup with no existing Fidelis installation, service, or data. It uses [Fidelis Memory 0.2.2](https://github.com/hermes-labs-ai/fidelis/releases/tag/v0.2.2), the stable release, and requires Python 3.10+, macOS or Ubuntu, and a local [Ollama](https://docs.ollama.com/quickstart) service. Start Ollama if needed (`ollama serve` in a separate terminal). No model API key is required.
 
