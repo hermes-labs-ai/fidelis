@@ -379,6 +379,56 @@ def test_safe_add_direct_store_unavailable_marks_pending_check(tmp_path, monkeyp
 # ── (b) /store echoes what was recorded ─────────────────────────────────────
 
 
+def test_disabled_temporal_server_rejects_declarations_but_stores_plain_text(harness, monkeypatch):
+    monkeypatch.setenv("COGITO_TEMPORAL_V1", "0")
+    with urllib.request.urlopen(f"http://127.0.0.1:{harness.port}/capabilities", timeout=10) as res:
+        assert json.load(res)["features"]["temporal_writes"] == {"valid": True, "enabled": False}
+    a = harness.store_ok(TEXT_A)
+    status, body = harness.store(TEXT_B, supersedes=[a["id"]], source="synthetic register")
+    assert status == 400 and "COGITO_TEMPORAL_V1=1" in body["error"]
+    status, body = harness.store(TEXT_C, source="synthetic register")
+    assert status == 400 and "COGITO_TEMPORAL_V1=1" in body["error"]
+    assert "recorded_at" not in a
+    assert harness.count() == 1
+    assert not harness.queue_files()
+
+
+def test_temporal_replay_waits_while_temporal_is_disabled(harness, monkeypatch):
+    old = harness.store_ok(TEXT_A)
+    harness.memory.embedding_model.fail = True
+    status, pending = harness.store(TEXT_B, supersedes=[old["id"]], source="synthetic register")
+    assert status == 200 and pending["status"] == "queued"
+    harness.memory.embedding_model.fail = False
+    queue_file, = harness.queue_files()
+    before = queue_file.read_bytes()
+    with monkeypatch.context() as disabled:
+        disabled.setenv("COGITO_TEMPORAL_V1", "0")
+        receipt = replay_queue(harness.memory, user_id=USER)
+        assert receipt["replayed"] == 0 and receipt["deferred_temporal"] == 1
+        assert receipt["remaining"] == 1 and receipt["failed"] == 0
+        assert queue_file.read_bytes() == before
+        assert harness.count() == 1
+
+    receipt = replay_queue(harness.memory, user_id=USER)
+    assert receipt["replayed"] == 1 and receipt["remaining"] == 0
+    payload = harness.payload(pending["id"])
+    assert json.loads(payload["supersedes_json"]) == [old["id"]]
+    assert payload["source"] == "synthetic register"
+
+
+def test_provenance_only_replay_preserves_source_without_temporal_stamping(harness, monkeypatch):
+    harness.memory.embedding_model.fail = True
+    status, pending = harness.store(TEXT_B, source="synthetic register")
+    assert status == 200 and pending["status"] == "queued"
+    harness.memory.embedding_model.fail = False
+    monkeypatch.setenv("COGITO_TEMPORAL_V1", "0")
+    result = replay_queue(harness.memory, user_id=USER)
+    assert result["replayed"] == 1 and result["remaining"] == 0
+    payload = harness.payload(pending["id"])
+    assert payload["source"] == "synthetic register"
+    assert "recorded_at" not in payload
+
+
 def test_store_response_echoes_recorded_at_always(harness):
     body = harness.store_ok(TEXT_A)
     assert re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$", body["recorded_at"])

@@ -16,6 +16,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 
 from fidelis import __version__
 from fidelis.context import context_packet, plan_context
@@ -39,6 +40,7 @@ from fidelis.relation_envelope import (
     SUPPORTED_RELATION_TYPES,
     relation_envelopes_enabled,
 )
+from fidelis.temporal import DECLARATION_FIELDS, build_temporal_fields
 
 _MCP_LEGACY_PROTOCOL = "2024-11-05"
 _MCP_STRUCTURED_PROTOCOL = "2025-06-18"
@@ -1182,9 +1184,9 @@ def _validated_store_arguments(arguments: dict) -> tuple[dict | None, str | None
         if not isinstance(record_id, str) or not _STORE_ID_RE.fullmatch(record_id):
             return None, "id must be a 3-128 character stable identifier"
         payload["id"] = record_id
-    # Temporal declarations are forwarded as-is; the server owns their
-    # validation and answers 400 with the precise reason.
-    for key in ("event_at", "valid_from", "valid_to", "supersedes", "source"):
+    # Preserve original declaration values on the wire. The separate
+    # acknowledgement check compares them using the server normalization.
+    for key in DECLARATION_FIELDS:
         if arguments.get(key) is not None:
             payload[key] = arguments[key]
     metadata = arguments.get("metadata")
@@ -1230,10 +1232,95 @@ def _validated_store_arguments(arguments: dict) -> tuple[dict | None, str | None
     return payload, None
 
 
+def _prepare_temporal_write(payload: dict) -> dict | _ToolError:
+    declared = {key: payload[key] for key in DECLARATION_FIELDS if key in payload}
+    if not declared:
+        return {}
+    try:
+        fields = build_temporal_fields(
+            payload["text"], now=datetime.now(timezone.utc), declared=declared,
+        )
+    except ValueError as exc:
+        return _ToolError(f"error: {exc}")
+    expected = {key: fields[key] for key in declared if key in fields}
+    if "supersedes_json" in fields:
+        expected["supersedes"] = json.loads(fields["supersedes_json"])
+
+    capabilities = _http_get("/capabilities")
+    if capabilities.get("http_status") == 404:
+        return _ToolError(
+            "No write sent. This Fidelis service does not support temporal declarations. "
+            "Use the matching time-aware server and verify its port with fidelis_health."
+        )
+    if capabilities.get("error"):
+        return _ToolError(
+            f"No write sent. Could not check temporal write support: {capabilities['error']}"
+        )
+    features = capabilities.get("features")
+    state = features.get("temporal_writes") if isinstance(features, dict) else None
+    if isinstance(state, dict) and state.get("valid") is True and state.get("enabled") is True:
+        return expected
+    if state is None and (
+        capabilities.get("schema_version") == "fidelis.runtime-capabilities/v1"
+        and capabilities.get("package_version") in {"0.3.0rc1", "0.3.0rc2"}
+    ):
+        # These previews did not advertise the flag. An operational temporal
+        # index confirms that the server enables temporal writes.
+        stats = _http_get("/stats")
+        if not stats.get("error") and stats.get("index") == "ok":
+            return expected
+        return _ToolError(
+            "No write sent. This preview could not confirm an active temporal index. "
+            "Check fidelis_health or update the server to a matching version."
+        )
+    if isinstance(state, dict) and state.get("enabled") is False:
+        return _ToolError("No write sent. Enable COGITO_TEMPORAL_V1=1 on the Fidelis server.")
+    return _ToolError(
+        "No write sent. The Fidelis service did not confirm temporal write support. "
+        "Use a matching server and check its port with fidelis_health."
+    )
+
+
+def _confirm_temporal_write(receipt: dict, expected: dict) -> _ToolError | None:
+    if not expected:
+        return None
+    record_id = receipt.get("id")
+    if not isinstance(record_id, str) or not record_id:
+        return _ToolError(
+            "The server returned no record ID for the temporal write. Check recall before retrying."
+        )
+    confirmed = receipt
+    if receipt["status"] == "duplicate" or ("source" in expected and "source" not in receipt):
+        # In the published previews the source is readable by ID but is not
+        # echoed in the /store acknowledgement. A duplicate may omit all fields.
+        record = _http_post("/get", {"id": record_id})
+        if record.get("id") == record_id and not record.get("error"):
+            temporal = record.get("temporal")
+            temporal = temporal if isinstance(temporal, dict) else {}
+            links = record.get("supersedes")
+            links = links if isinstance(links, list) else []
+            reread = {
+                **temporal, "source": record.get("source"),
+                "supersedes": [r.get("id") for r in links if isinstance(r, dict)],
+            }
+            confirmed = {**reread, **receipt}
+
+    missing = [key for key, value in expected.items() if confirmed.get(key) != value]
+    if missing:
+        return _ToolError(
+            f"Record {record_id} returned an acknowledgement without confirmation of "
+            f"{', '.join(missing)}. Check fidelis_get before retrying or relying on those fields."
+        )
+    return None
+
+
 def _tool_store(arguments: dict) -> str | dict:
     payload, error = _validated_store_arguments(arguments)
     if error or payload is None:
         return _ToolError(f"error: {error}")
+    expected = _prepare_temporal_write(payload)
+    if isinstance(expected, _ToolError):
+        return expected
     res = _http_post("/store", payload)
     if res.get("error"):
         return _ToolError(f"error: {res['error']}")
@@ -1248,6 +1335,10 @@ def _tool_store(arguments: dict) -> str | dict:
             f"NOT stored — rejected ({res.get('reason')}). "
             "Nothing was written or queued. " + res.get("next_action", "")
         )
+    if status in {"stored", "duplicate"}:
+        unconfirmed = _confirm_temporal_write(res, expected)
+        if unconfirmed is not None:
+            return unconfirmed
     if status == "duplicate":
         return f"already stored (identical text): {res.get('id')} — nothing new written"
     has_declarations = bool(
@@ -1275,7 +1366,7 @@ def _tool_store(arguments: dict) -> str | dict:
         # Echo exactly what was recorded (docs/TIME-AWARE-SPEC.md F1b) so a
         # caller can confirm without a recall, and say so when the `id`
         # argument was not honoured (F1c) rather than let that pass silently.
-        supersedes = res.get("supersedes") or payload.get("supersedes") or []
+        supersedes = res.get("supersedes") or []
         if isinstance(supersedes, str):
             supersedes = [supersedes]
         note = f" | supersedes: {', '.join(supersedes)}" if supersedes else ""
@@ -1378,11 +1469,13 @@ def _tool_health(arguments: dict) -> str:
         f"version: {res.get('version')}"
     )
     stats = _http_get("/stats")
-    if stats.get("error") or stats.get("index") == "unavailable":
+    if stats.get("http_status") == 404:
         return (
-            f"{line1}\nstats: unavailable (temporal index down) | "
-            f"queued: {res.get('queued', 0)}"
+            f"{line1}\nstats: unavailable on this service | queued: {res.get('queued', 0)}\n"
+            "Use a time-aware Fidelis server for temporal tools and check FIDELIS_PORT."
         )
+    if stats.get("error") or stats.get("index") == "unavailable":
+        return f"{line1}\nstats: unavailable | queued: {res.get('queued', 0)}"
     line2 = (
         f"current: {stats.get('current')} | superseded: {stats.get('superseded')} | "
         f"expired: {stats.get('expired')} | not_yet_valid: {stats.get('not_yet_valid')} | "
@@ -1562,6 +1655,11 @@ def _tool_fidelis_correct(arguments: dict) -> str:
     if not isinstance(text, str) or not text.strip():
         return _ToolError("error: text is required")
     force = bool(arguments.get("force", False))
+    payload = {key: arguments[key] for key in DECLARATION_FIELDS if arguments.get(key) is not None}
+    payload.update(text=text, supersedes=[old_id])
+    expected = _prepare_temporal_write(payload)
+    if isinstance(expected, _ToolError):
+        return expected
 
     existing = _http_post("/get", {"id": old_id})
     if existing.get("error"):
@@ -1575,10 +1673,6 @@ def _tool_fidelis_correct(arguments: dict) -> str:
             f"{current} instead, or pass force=true to supersede {old_id} anyway"
         )
 
-    payload: dict = {"text": text, "supersedes": [old_id]}
-    for key in ("valid_from", "valid_to", "event_at", "source"):
-        if arguments.get(key) is not None:
-            payload[key] = arguments[key]
     res = _http_post("/store", payload)
     if res.get("error"):
         return _ToolError(f"error: {res['error']}")
@@ -1598,9 +1692,12 @@ def _tool_fidelis_correct(arguments: dict) -> str:
     new_id = res.get("id", "unknown")
     if status == "queued":
         return (
-            f"NOT yet stored — queued as {new_id}, will supersede {old_id} "
-            f"once replay succeeds ({res.get('reason')})."
+            f"NOT yet stored — correction queued as {new_id} ({res.get('reason')}). "
+            "Check replay before relying on the correction."
         )
+    unconfirmed = _confirm_temporal_write(res, expected)
+    if unconfirmed is not None:
+        return unconfirmed
     return f"corrected: {new_id} supersedes {old_id}"
 
 

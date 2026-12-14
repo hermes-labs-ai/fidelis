@@ -771,6 +771,38 @@ def test_store_level_replay_holds_do_not_exhaust_sources(tmp_path, monkeypatch, 
     assert degrade.queued_count() == degrade.dead_count() == 0
 
 
+def test_managed_replay_waits_for_temporal_and_preserves_source(tmp_path, monkeypatch):
+    memory = memory_for(tmp_path, 2)
+    degrade.configure_temporal(tmp_path / "store")
+    first = degrade.safe_add(
+        memory, "The synthetic north trail opens on Tuesday.", "agent", kind="store",
+        metadata={"source": "fixture register"},
+    )
+    assert first["status"] == "stored" and first["source"] == "fixture register"
+    memory.embedding_model.fail = True
+    queued = degrade.safe_add(
+        memory, "The synthetic north trail opens on Wednesday.", "agent", kind="store",
+        metadata={"source": "fixture correction", "supersedes": [first["id"]]},
+    )
+    assert queued["status"] == "queued"
+    memory.embedding_model.fail = False
+    source, = degrade._queue_dir().glob("*.json")
+    retained = source.read_bytes()
+    with monkeypatch.context() as disabled:
+        disabled.setenv("COGITO_TEMPORAL_V1", "0")
+        outcome = degrade.replay_queue(memory, "agent")
+        assert outcome["replayed"] == outcome["failed"] == outcome["dead_lettered"] == 0
+        assert outcome["remaining"] == outcome["deferred_temporal"] == 1
+        assert source.read_bytes() == retained
+        assert len(memory.vector_store.rows) == 1
+
+    outcome = degrade.replay_queue(memory, "agent")
+    assert outcome["replayed"] == 1 and outcome["remaining"] == 0
+    replacement = memory.vector_store.rows[queued["id"]]
+    assert replacement["source"] == "fixture correction"
+    assert json.loads(replacement["supersedes_json"]) == [first["id"]]
+
+
 @pytest.mark.parametrize("failure", ["embedding", "id_conflict", "add_id_conflict"])
 def test_genuine_replay_execution_failures_still_exhaust_attempts(tmp_path, monkeypatch, failure):
     memory = memory_for(tmp_path, 3)
