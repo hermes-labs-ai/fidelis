@@ -5,11 +5,15 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import time
+import urllib.error
+import urllib.request
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.metadata import version
@@ -20,6 +24,7 @@ import fidelis
 VERSION = "0.3.0rc2"
 MODEL = "nomic-embed-text"
 TEST_DIGEST = "a" * 64
+LISTENER = re.compile(r"^\[fidelis\] Listening on 127\.0\.0\.1:(\d+)$", re.M)
 STORE_EXAMPLE = "Valve position is open.\r\nRecorder's marks: \u0394 and \u03a9."
 CHROMA_PROBE = """
 import json
@@ -73,17 +78,23 @@ def loopback_fixture():
 
         def do_POST(self):
             requests.append(("POST", self.path))
-            self.send_error(503, "No embedding or memory operation is configured")
+            data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.path == "/api/embed":
+                inputs = data["input"] if isinstance(data["input"], list) else [data["input"]]
+                self.reply({"model": MODEL, "embeddings": [[1.0, 0.0, 0.0] for _ in inputs]})
+            elif self.path == "/api/embeddings":
+                self.reply({"embedding": [1.0, 0.0, 0.0]})
+            else:
+                self.send_error(404)
 
         def do_GET(self):
             requests.append(("GET", self.path))
             if self.path == "/api/tags":
-                payload = {"models": [{"model": MODEL + ":latest", "digest": TEST_DIGEST}]}
-            elif self.path == "/health":
-                payload = {"version": VERSION, "status": "ok", "count": -1, "store_loaded": False}
+                self.reply({"models": [{"model": MODEL + ":latest", "digest": TEST_DIGEST}]})
             else:
                 self.send_error(404)
-                return
+
+        def reply(self, payload):
             response = json.dumps(payload).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -99,6 +110,45 @@ def loopback_fixture():
         finally:
             server.shutdown()
             thread.join(timeout=4)
+
+
+def http(port, route, payload=None):
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{port}/{route}",
+        data=None if payload is None else json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with client.open(request, timeout=15) as response:
+            return {"status": response.status, "body": json.load(response)}
+    except urllib.error.HTTPError as error:
+        return {"status": error.code, "body": json.load(error)}
+
+
+@contextmanager
+def native_service(cli, root, config, env, name):
+    command = [cli.with_name("fidelis-server.exe"), "--config", config, "--host", "127.0.0.1", "--port", "0"]
+    log = root / f"{name}.log"
+    with log.open("wb") as writer, subprocess.Popen(
+        command, env=env, cwd=root, stdout=writer, stderr=subprocess.STDOUT,
+    ) as service:
+        try:
+            deadline = time.monotonic() + 35
+            while service.poll() is None and time.monotonic() < deadline:
+                matched = LISTENER.search(log.read_text(encoding="utf-8", errors="replace"))
+                if matched:
+                    yield int(matched[1]), log
+                    return
+                time.sleep(0.1)
+            raise RuntimeError("Windows service did not bind: " + log.read_text(errors="replace")[-3000:])
+        finally:
+            if service.poll() is None:
+                subprocess.run(
+                    ["taskkill.exe", "/PID", str(service.pid), "/T", "/F"], env=env, cwd=root,
+                    timeout=15, capture_output=True, check=True,
+                )
+                service.wait(timeout=10)
 
 
 def probe_chroma(root, env):
@@ -147,47 +197,51 @@ def exercise(root):
     require(home_only_result.returncode == 1 and "Could not determine home directory" in home_only_result.stderr,
             capture(home_only_result))
 
-    with loopback_fixture() as (url, port, requests):
+    with loopback_fixture() as (url, _, requests):
         config = root / "fidelis.json"
         store = root / "native service store"
         config.write_text(json.dumps({"ollama_url": url, "store_path": str(store)}), encoding="utf-8")
-        client = {**env, "FIDELIS_PORT": str(port), "COGITO_OLLAMA_URL": url}
-        server = invoke(
-            [cli.with_name("fidelis-server.exe"), "--config", config, "--host", "127.0.0.1", "--port", "0"],
-            env, root,
-        )
-        require(server.returncode == 1 and "No module named 'fcntl'" in server.stderr, capture(server))
-        require("Listening on" not in server.stdout and not store.exists(), capture(server))
+
+        with native_service(cli, root, config, env, "first-server") as (port, service_log):
+            initial = http(port, "health")
+            require(initial["body"]["store_loaded"] is False, initial)
+            client = {**env, "FIDELIS_PORT": str(port)}
+            with native_service(cli, root, config, env, "second-server") as (second_port, _):
+                concurrent = http(second_port, "health")
+                require(concurrent["body"]["store_loaded"] is False, concurrent)
+                require(not store.exists(), "Cold health should leave the disposable store absent")
+            doctor = invoke([cli, "doctor", "--config", config], client, root)
+            require(
+                doctor.returncode == 0 and "The first memory request loads its store." in doctor.stdout
+                and "Ollama has the embedding model." in doctor.stdout,
+                capture(doctor),
+            )
+            with socket.socket() as closed:
+                closed.bind(("127.0.0.1", 0))
+                missing_config = root / "missing-provider.json"
+                missing_config.write_text(json.dumps({
+                    "ollama_url": f"http://127.0.0.1:{closed.getsockname()[1]}", "store_path": str(store),
+                }), encoding="utf-8")
+                missing = invoke([cli, "doctor", "--config", missing_config], client, root)
+            require(missing.returncode == 1 and "Ollama is unreachable" in missing.stderr, capture(missing))
+            write = http(port, "store", {"text": STORE_EXAMPLE})
+            recalled = http(port, "query", {"text": "What position is the valve in?", "limit": 1})
+            hits = recalled["body"].get("memories", [])
+            exact_recall = any(hit.get("id") == write["body"].get("id") and hit.get("text") == STORE_EXAMPLE
+                               for hit in hits)
+            service_log_tail = service_log.read_text(encoding="utf-8", errors="replace")[-6000:]
 
         backfill = invoke([
             cli, "embedding-backfill", "--store", backend_store, "--collection", "fidelis_windows_fixture",
             "--user-id", "agent", "--model", MODEL, "--model-digest", TEST_DIGEST, "--ollama-url", url,
         ], env, root)
         require(backfill.returncode == 1 and "ModuleNotFoundError" in backfill.stderr, capture(backfill))
-
-        doctor = invoke([cli, "doctor", "--config", config], client, root)
-        require(
-            doctor.returncode == 0 and "The first memory request loads its store." in doctor.stdout
-            and "Ollama has the embedding model." in doctor.stdout,
-            capture(doctor),
-        )
-        with socket.socket() as closed:
-            closed.bind(("127.0.0.1", 0))
-            config.write_text(json.dumps({
-                "ollama_url": f"http://127.0.0.1:{closed.getsockname()[1]}", "store_path": str(store),
-            }), encoding="utf-8")
-            missing = invoke(
-                [cli, "doctor", "--config", config], {**env, "FIDELIS_PORT": str(port)}, root,
-            )
-        # Invoke the missing-provider case from its selected config rather than an environment override.
-        require(missing.returncode == 1 and "Ollama is unreachable" in missing.stderr, capture(missing))
         demo = invoke([cli, "demo", "--ollama-url", url], env, root)
         require(demo.returncode == 1 and "Atlas billing migration" not in demo.stdout, capture(demo))
-        dry_install = invoke([cli, "init", "--dry-run"], client, root)
+        dry_install = invoke([cli, "init", "--dry-run"], {**env, "COGITO_OLLAMA_URL": url}, root)
         require(dry_install.returncode == 0 and "nohup" in dry_install.stdout, capture(dry_install))
-        require(not store.exists() and not list(private_temp.iterdir()), "A failing path left fixture files")
-        require(not any(method == "POST" for method, _ in requests), requests)
-        require(("GET", "/api/tags") in requests and ("GET", "/health") in requests, requests)
+        require(not list(private_temp.iterdir()), "Demo left temporary files in the isolated directory")
+        require(("GET", "/api/tags") in requests, requests)
 
     return {
         "schema": "fidelis-windows-native-feasibility-v1",
@@ -196,15 +250,19 @@ def exercise(root):
         "runtime": {name: version(name) for name in ("fidelis-memory", "chromadb", "mem0ai", "ollama")},
         "cli_help": {"exit": help_output.returncode, "demo_and_doctor_listed": True},
         "ephemeral_chroma_restart": backend_record,
-        "direct_native_service_start": capture(server),
+        "direct_native_service_cold_health": initial,
+        "second_service_on_same_store_cold_health": concurrent,
+        "native_service_with_simulated_embedding": {
+            "write": write, "recall": recalled, "verbatim_recall": exact_recall, "log_tail": service_log_tail,
+        },
         "native_embedding_backfill": capture(backfill),
         "native_init_dry_run": capture(dry_install),
         "native_demo": capture(demo),
         "windows_home_only": capture(home_only_result),
-        "doctor_simulated_health_and_tags": capture(doctor),
+        "doctor_native_service_with_simulated_provider": capture(doctor),
         "doctor_unreachable_provider": capture(missing),
         "loopback_simulated_requests": requests,
-        "actual_embedding_requests": 0,
+        "genuine_ollama_inference_requests": 0,
         "native_fidelis_store_created": store.exists(),
         "temporary_demo_files_after": len(list(private_temp.iterdir())),
     }
