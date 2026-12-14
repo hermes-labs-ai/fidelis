@@ -42,7 +42,9 @@ acknowledgement lacks a destination, check the original notes, mode, store
 and queue. Use `--adopt-legacy` only if the matching files and verbatim chunks
 were already accepted here. Other chunks may still be sent. Use
 `--resend-legacy` to permit repeat submission instead. Both retain old entries.
-`--force` rescans unchanged files and still skips acknowledged items. Retry an unchanged
+`--force` rescans unchanged files and still skips acknowledged items. Unchanged
+files adopted from older versions always skip because individual fact receipts
+may be unavailable. Retry an unchanged
 batch to send unconfirmed items. A crash before checkpoint save, a lost
 response or a different curation result can still cause duplicate writes.
 

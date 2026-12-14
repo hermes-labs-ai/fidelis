@@ -429,7 +429,10 @@ def seed(
                 stats["errors"] += 1
                 continue
 
-            if not force and not retry_queued and state.get(file_key) == file_hash:
+            # Legacy curated and /add imports have no per-item receipts to
+            # consult during a forced rescan. Honour the operator's attestation.
+            adopted = state.get(file_key) == f"adopted:{file_hash}"
+            if not retry_queued and (adopted or (not force and state.get(file_key) == file_hash)):
                 stats["files_skipped"] += 1
                 if verbose:
                     print(f"  [=] {path.name}  (unchanged)")
@@ -450,7 +453,7 @@ def seed(
             if adopt_legacy and legacy_file:
                 if verbatim_fallback:
                     chunk_state.update(f"{destination}:{_hash_text(chunk)}" for chunk in chunks)
-                state[file_key] = file_hash
+                state[file_key] = f"adopted:{file_hash}"
                 stats["files_skipped"] += 1
                 print(f"  [=] {path.name} (adopted legacy checkpoint)")
                 continue

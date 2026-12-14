@@ -264,3 +264,21 @@ def test_corrupt_checkpoint_blocks_resubmission(batch, path):
     assert seed.seed([file], "http://127.0.0.1:1")["errors"] == 1
     assert not sent
     assert path().read_text() == "[broken"
+
+
+@pytest.mark.parametrize("use_add", [True, False])
+def test_force_preserves_file_only_adoption(batch, monkeypatch, use_add):
+    file, replies, sent = batch
+    seed._write_checkpoint(seed._state_path(), {str(file): seed._file_hash(file)})
+    cfg = {"filter_endpoint": "http://127.0.0.1:9", "filter_token": "synthetic"}
+    args = {"sources": [file], "base_url": "http://127.0.0.1:1", "cfg": cfg, "use_add": use_add}
+    monkeypatch.setattr(seed, "_curate", lambda *args: pytest.fail("repeated legacy curation"))
+    assert seed.seed(**args, adopt_legacy=True)["files_skipped"] == 1
+    assert seed.seed(**args, force=True)["files_skipped"] == 1
+    assert not sent
+    file.write_text("changed after adoption")
+    monkeypatch.setattr(seed, "_curate", lambda text, *args: [text])
+    replies.extend({"status": "stored", "count": 1, "memories": ["fact"], "id": str(i)} for i in range(2))
+    assert seed.seed(**args)["facts_written"] == 2
+    assert seed.seed(**args, force=True)["facts_written"] == 0
+    assert sent == ["First item", "Second item"]
