@@ -21,21 +21,33 @@ record a correction and use the links to recover the earlier text.
 
 | Task | Route |
 | --- | --- |
-| Try one note in a disposable store | [Install and run the demo](#try-it-with-one-note) |
+| Try one note in a disposable store | [Install Fidelis](#install-fidelis) · [Run the demo](#try-it-with-one-note) |
 | Add memory to an agent or application | [Start a local service](#set-up-a-persistent-installation) · [MCP setup](#connect-an-agent) |
 | Upgrade or recover an existing corpus | [0.3.0 upgrade](docs/releases/0.3.0.md#upgrade-and-rollback) · [Offline backup and restore](docs/full-reference.md#inspect-back-up-and-recover-a-local-corpus) |
 | Examine measured retrieval | [Benchmark examples](#evaluate-retrieval) |
 
-## Try it with one note
+## Install Fidelis
 
-Use Python 3.10+ on macOS or Ubuntu. Choose a new virtual environment path
-and start a local Ollama service. [Ollama setup](https://docs.ollama.com/quickstart)
+Both the demo and the persistent service use Python 3.10+ on macOS or Ubuntu
+and a local Ollama service. Install Ollama if needed and start the Ollama app
+or run `ollama serve` in a separate terminal. Leave it running while you use
+Fidelis. [Ollama setup](https://docs.ollama.com/quickstart) · [Supported uses](docs/user-fit.md)
+
+Choose a new virtual environment path and install the package and embedding
+model.
 
 ```bash
 python3 -m venv .venv-fidelis-0.3.0
 source .venv-fidelis-0.3.0/bin/activate
 python3 -m pip install "fidelis-memory==0.3.0"
 ollama pull nomic-embed-text
+```
+
+## Try it with one note
+
+From the [installed environment](#install-fidelis), run the demo.
+
+```bash
 fidelis demo
 ```
 
@@ -45,10 +57,11 @@ Use `--ollama-url` if your local Ollama endpoint uses a custom port.
 
 ## Set up a persistent installation
 
-For a fresh installation, the background service starts at login through
-launchd on macOS or the systemd user manager on Ubuntu. Its default corpus and
-queue are `~/.cogito/store` and `~/.cogito/queue`. Keep the Python environment
-that supplies the service executable.
+For a fresh installation, complete [Install Fidelis](#install-fidelis) first.
+The background service starts at login through launchd on macOS or the systemd
+user manager on Ubuntu. Its default corpus and queue are `~/.cogito/store` and
+`~/.cogito/queue`. Keep the Python environment that supplies the service
+executable. For an existing corpus, follow the [upgrade procedure](docs/releases/0.3.0.md#upgrade-and-rollback).
 
 ```bash
 fidelis init
@@ -76,7 +89,9 @@ corpus, queue, and checkpoints for future use or recovery.
 
 ## Connect an agent
 
-Run the 0.3.0 local service and install one matching MCP registration.
+Start the [persistent service](#set-up-a-persistent-installation) and choose one
+matching 0.3.0 MCP registration. Run the Codex or Claude Code installer from
+the Fidelis environment you want that client to launch.
 
 ```bash
 fidelis mcp install --client codex
@@ -90,8 +105,8 @@ For Gemini CLI, put `uvx` on PATH and install the extension once.
 gemini extensions install https://github.com/hermes-labs-ai/fidelis --ref v0.3.0
 ```
 
-For a client with manual stdio configuration, the PyPI distribution is also
-a console launcher.
+For manual stdio configuration, make `uvx` available on the MCP client's PATH.
+The PyPI distribution is also a console launcher.
 
 ```json
 {
@@ -112,8 +127,9 @@ the bridge. [MCP setup and status](docs/full-reference.md#mcp-contracts)
 
 The six tools are `fidelis_recall`, `fidelis_store`, `fidelis_correct`,
 `fidelis_get`, `fidelis_recent`, and `fidelis_health`. After restarting
-the client, call `fidelis_health` and recall the Atlas retry condition.
-Your client controls when to invoke tools.
+the client, call `fidelis_health` and recall a note you stored in the persistent
+service. If you ran the persistent setup example, ask about the Atlas retry
+condition. Your client controls when to invoke tools.
 
 Default recall uses local embeddings with no generative model call. Your
 agent may send retrieved text to its own model when answering. Keep the HTTP

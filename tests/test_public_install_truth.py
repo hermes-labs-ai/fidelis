@@ -31,14 +31,16 @@ def test_public_surfaces_do_not_install_unrelated_pypi_project():
         assert not re.search(r"pypi\.org/project/fidelis(?!-memory)\b", text), path
 
 
-def test_primary_surfaces_install_the_fidelis_memory_distribution():
+def test_public_install_guides_pin_the_distribution_and_reference_points_to_setup():
     version = _package_version()
-    for path in (ROOT / "README.md", ROOT / "llms.txt", ROOT / "docs" / "full-reference.md"):
+    for path in (ROOT / "README.md", ROOT / "llms.txt"):
         text = path.read_text()
         assert re.search(
             rf'python3 -m pip install "fidelis-memory(?:\[hybrid\])?=={re.escape(version)}"',
             text,
         ), path
+    assert "## Install Fidelis\n" in (ROOT / "README.md").read_text()
+    assert "../README.md#install-fidelis" in (ROOT / "docs" / "full-reference.md").read_text()
 
 
 def test_python_and_citation_versions_match_package():

@@ -1,5 +1,9 @@
 # Roadmap: code-grounded read of the retrieval fork
 
+> Historical design notes for the earlier Cogito code layout. See the
+> [Fidelis roadmap](../ROADMAP.md) and [storage and retrieval decisions](storage-and-retrieval.md)
+> for current plans and architecture.
+
 ## 1. Is the per-type-index design sound?
 
 Partly. The core idea, separate storage for atomic facts vs session-like memories, is sound because the current code already has two materially different retrieval assumptions: `/recall` is built around short candidate snippets and integer-pointer filtering ([src/cogito/recall.py:67-105](src/cogito/recall.py:67)), while `/recall_hybrid` adds BM25, prefixed embeddings, and route-specific reranking ([src/cogito/recall_hybrid.py:203-317](src/cogito/recall_hybrid.py:203), [src/cogito/recall_hybrid.py:519-637](src/cogito/recall_hybrid.py:519)).
