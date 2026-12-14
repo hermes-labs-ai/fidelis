@@ -4,6 +4,7 @@
 
 ## 0.3.0rc2
 
+- Preview seed chunk counts offline with `--dry-run`, even with a curator configured.
 - Report queued and duplicate seed writes separately. Coordinate local seed
   checkpoints by destination. Review [legacy imports](docs/releases/0.3.0rc2.md#upgrade-and-rollback)
   before resending notes.

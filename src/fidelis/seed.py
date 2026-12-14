@@ -14,8 +14,8 @@ edited file does not duplicate its unchanged sections.
 Usage:
     cogito seed ~/memory/                          # seed all .md files
     cogito seed ~/memory/ ~/notes/sessions/        # multiple dirs
-    cogito seed ~/memory/ --dry-run                # show facts without writing
-    cogito seed ~/memory/ --force                  # re-seed even unchanged files
+    cogito seed ~/memory/ --dry-run                # preview local chunk counts offline
+    cogito seed ~/memory/ --force                  # rescan unchanged files, skip acknowledgements
     cogito seed ~/memory/ --glob "*.md"            # filter by pattern
     cogito seed ~/memory/ --add                    # use /add (mem0 extraction) instead
 
@@ -30,7 +30,6 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from contextlib import nullcontext
 from http.client import HTTPException
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -194,12 +193,12 @@ def _state_path() -> Path:
 
 def _load_state() -> dict[str, str]:
     p = _state_path()
-    if p.exists():
-        try:
-            return json.loads(p.read_text())
-        except Exception:  # noqa: silent — corrupted state file → start fresh
-            pass
-    return {}
+    if not p.exists():
+        return {}
+    state = json.loads(p.read_text())
+    if not isinstance(state, dict) or not all(isinstance(v, str) for v in state.values()):
+        raise ValueError("invalid file checkpoint")
+    return state
 
 
 def _write_checkpoint(path: Path, records: dict[str, str] | list[str]) -> None:
@@ -227,12 +226,12 @@ def _chunk_state_path() -> Path:
 
 def _load_chunk_state() -> set[str]:
     p = _chunk_state_path()
-    if p.exists():
-        try:
-            return set(json.loads(p.read_text()))
-        except Exception:  # noqa: silent — corrupted state file → start fresh
-            return set()
-    return set()
+    if not p.exists():
+        return set()
+    records = json.loads(p.read_text())
+    if not isinstance(records, list) or not all(isinstance(v, str) for v in records):
+        raise ValueError("invalid chunk checkpoint")
+    return set(records)
 
 
 def _hash_text(text: str) -> str:
@@ -269,10 +268,32 @@ def _check_server(base_url: str) -> int:
         with urllib.request.urlopen(f"{base_url}/health", timeout=5) as resp:
             return json.loads(resp.read()).get("count", 0)
     except urllib.error.URLError as e:
-        raise RuntimeError(f"cogito server not reachable at {base_url}") from e
+        raise RuntimeError("cogito server not reachable") from e
 
 
 # ── core ────────────────────────────────────────────────────────────────────
+
+def _curated_dead_letter(receipt: str, user_id: str) -> str | None:
+    """Read one local recovery file. The caller must also match its receipt hash."""
+    import re
+
+    from fidelis.degrade import _dead_dir
+
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", receipt):
+        return None
+    try:
+        matches = list(_dead_dir().glob(f"*-{receipt}.json"))
+        if len(matches) != 1 or matches[0].is_symlink() or not matches[0].is_file():
+            return None
+        record = json.loads(matches[0].read_text())
+        if (isinstance(record, dict) and record.get("id") == receipt
+                and record.get("kind") == "store" and record.get("user_id") == user_id
+                and isinstance(record.get("text"), str) and record["text"].strip()):
+            return record["text"]
+    except (OSError, ValueError):
+        return None
+    return None
+
 
 def seed(
     sources: list[Path],
@@ -286,6 +307,7 @@ def seed(
     use_add: bool = False,
     resend_legacy: bool = False,
     retry_queued: str | None = None,
+    adopt_legacy: bool = False,
 ) -> dict:
     """
     Seed the cogito store from source dirs/files.
@@ -310,20 +332,6 @@ def seed(
         stats["errors"] += 1
         return stats
 
-    # Curation endpoint. Without one, store chunks VERBATIM via /store — never fall
-    # back to /add, whose extraction LLM is noop:0b and silently stores zero facts
-    # (the same silent-loss class fixed in cmd_add and replay_queue). Verbatim is the
-    # product's fidelity guarantee: a memory file stays durable even with no LLM up.
-    verbatim_fallback = False
-    if not use_add:
-        endpoint, token, model = _resolve_curation_endpoint(cfg)
-        timeout = cfg.get("filter_timeout_ms", 15000) / 1000
-        if endpoint:
-            print(f"[fidelis seed] Curation model: {model} @ {endpoint}")
-        else:
-            print("[fidelis seed] No curation endpoint — storing chunks verbatim via /store (no extraction)")
-            verbatim_fallback = True
-
     # Collect files
     all_files: list[Path] = []
     for src in sources:
@@ -340,13 +348,45 @@ def seed(
         print("No files found to seed.")
         return stats
 
-    if not dry_run:
-        try:
-            count_before = _check_server(base_url)
-            print(f"[cogito seed] Server OK — {count_before} memories before seeding")
-        except RuntimeError as e:
-            print(f"Error: {e}", file=sys.stderr)
-            sys.exit(1)
+    if dry_run:
+        print("[fidelis seed] Offline preview only. No network, curation or checkpoint checks.")
+        for path in all_files:
+            try:
+                chunks = _chunks_from_file(path)
+            except OSError:
+                print(f"  [!] Cannot read {path.name}", file=sys.stderr)
+                stats["errors"] += 1
+                continue
+            stats["files_processed"] += 1
+            stats["chunks_read"] += len(chunks)
+            print(f"  {path.name}: {len(chunks)} chunk(s), {sum(map(len, chunks))} characters")
+        return stats
+
+    if sum((adopt_legacy, resend_legacy, retry_queued is not None)) > 1:
+        print("Choose only one recovery option.", file=sys.stderr)
+        stats["errors"] += 1
+        return stats
+
+    # Curation endpoint. Without one, store chunks VERBATIM via /store — never fall
+    # back to /add, whose extraction LLM is noop:0b and silently stores zero facts
+    # (the same silent-loss class fixed in cmd_add and replay_queue). Verbatim is the
+    # product's fidelity guarantee: a memory file stays durable even with no LLM up.
+    verbatim_fallback = False
+    if not use_add:
+        endpoint, token, model = _resolve_curation_endpoint(cfg)
+        timeout = cfg.get("filter_timeout_ms", 15000) / 1000
+        if endpoint:
+            print("[fidelis seed] Curation configured")
+        else:
+            print("[fidelis seed] No curation endpoint — storing chunks verbatim via /store (no extraction)")
+            verbatim_fallback = True
+
+    try:
+        count_before = _check_server(base_url)
+        print(f"[cogito seed] Server OK — {count_before} memories before seeding")
+    except RuntimeError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
 
     if use_add:
         mode = "/add (mem0 extraction)"
@@ -357,10 +397,29 @@ def seed(
     print(f"[cogito seed] {len(all_files)} file(s) — write path: {mode}\n")
 
     # Serialize checkpoint reads, requests and saves across importers in this home.
-    with nullcontext() if dry_run else FileLock(_state_path().with_name("seed.lock")):
-        state = _load_state()
-        chunk_state = _load_chunk_state()
-        destination = _hash_text(base_url.rstrip("/"))
+    with FileLock(_state_path().with_name("seed.lock")):
+        try:
+            state = _load_state()
+            chunk_state = _load_chunk_state()
+        except (OSError, ValueError):
+            print("Cannot read seed checkpoints. Inspect and restore them before retrying.", file=sys.stderr)
+            stats["errors"] += 1
+            return stats
+        user_id = cfg.get("user_id", "agent")
+        destination = _hash_text(json.dumps([base_url.rstrip("/"), user_id]))
+        recovered = None
+        if retry_queued and any(
+            key.startswith("queued:curated:") and key.endswith(":" + retry_queued)
+            for key in chunk_state
+        ):
+            recovered = _curated_dead_letter(retry_queued, user_id)
+            if not recovered or use_add:
+                print("Expected one matching curated dead letter for this user.", file=sys.stderr)
+                stats["errors"] += 1
+                return stats
+            verbatim_fallback = False
+        elif retry_queued:
+            verbatim_fallback = not use_add
         for path in all_files:
             file_key = f"{destination}:{path}"
             try:
@@ -376,10 +435,10 @@ def seed(
                     print(f"  [=] {path.name}  (unchanged)")
                 continue
 
-            if (not resend_legacy and not retry_queued and not dry_run
-                    and state.get(str(path)) == file_hash and file_key not in state):
+            legacy_file = state.get(str(path)) == file_hash and file_key not in state
+            if legacy_file and not (resend_legacy or adopt_legacy or retry_queued):
                 print(f"  [!] {path.name}: legacy checkpoint has no destination. "
-                      "Check the target and use --resend-legacy only if safe to resend.", file=sys.stderr)
+                      "Verify before choosing --adopt-legacy or --resend-legacy.", file=sys.stderr)
                 stats["errors"] += 1
                 continue
             try:
@@ -387,6 +446,13 @@ def seed(
             except OSError as exc:
                 print(f"  [!] {path.name}: {exc}", file=sys.stderr)
                 stats["errors"] += 1
+                continue
+            if adopt_legacy and legacy_file:
+                if verbatim_fallback:
+                    chunk_state.update(f"{destination}:{_hash_text(chunk)}" for chunk in chunks)
+                state[file_key] = file_hash
+                stats["files_skipped"] += 1
+                print(f"  [=] {path.name} (adopted legacy checkpoint)")
                 continue
             if not chunks:
                 if not retry_queued:
@@ -400,7 +466,9 @@ def seed(
             file_errors = 0
 
             for i, chunk in enumerate(chunks, 1):
-                if use_add or verbatim_fallback:
+                if recovered is not None:
+                    items = [recovered]
+                elif use_add or verbatim_fallback:
                     items = [chunk]
                 else:
                     try:
@@ -415,10 +483,12 @@ def seed(
                     if verbatim_fallback:
                         digest = _hash_text(item)
                         key = f"{destination}:{digest}"
-                        if (not resend_legacy and not retry_queued and not dry_run
+                        if adopt_legacy and digest in chunk_state:
+                            chunk_state.add(key)
+                        if (not resend_legacy and not retry_queued
                                 and key not in chunk_state and digest in chunk_state):
                             print(f"  [!] chunk {i}: legacy acknowledgement has no destination. "
-                                  "Verify before resending with --resend-legacy.", file=sys.stderr)
+                                  "Verify before choosing --adopt-legacy or --resend-legacy.", file=sys.stderr)
                             stats["errors"] += 1
                             file_errors += 1
                             continue
@@ -435,13 +505,10 @@ def seed(
                         if verbose:
                             print(f"      [{i}/{len(chunks)}] already acknowledged, skip")
                         continue
-                    if dry_run:
-                        print(f"      [{i}/{len(chunks)}] DRY: {item[:100]!r}")
-                        continue
                     try:
                         status, written, receipt = _write(base_url, item, use_add=use_add)
                     except Exception as exc:
-                        print(f"      [!] chunk {i}: {exc}", file=sys.stderr)
+                        print(f"      [!] chunk {i}: write failed ({type(exc).__name__})", file=sys.stderr)
                         file_errors += 1
                         stats["errors"] += 1
                         continue
@@ -467,7 +534,7 @@ def seed(
                 pass
             elif file_errors:
                 state[file_key] = "partial"
-            elif not dry_run:
+            else:
                 state[file_key] = file_hash
 
             stats["files_processed"] += 1
@@ -476,17 +543,13 @@ def seed(
         if retry_queued and not retry_found:
             print("No matching queued receipt for these sources and destination.", file=sys.stderr)
             stats["errors"] += 1
-        if not dry_run:
-            _write_checkpoint(_chunk_state_path(), sorted(chunk_state))
-            _write_checkpoint(_state_path(), state)
-
-    if not dry_run:
-        try:
-            count_after = _check_server(base_url)
-            print(f"\n[cogito seed] Done. {count_after} memories in store.")
-        except Exception:  # noqa: silent — final count is informational; seed itself succeeded
-            pass
-
+        _write_checkpoint(_chunk_state_path(), sorted(chunk_state))
+        _write_checkpoint(_state_path(), state)
+    try:
+        count_after = _check_server(base_url)
+        print(f"\n[cogito seed] Done. {count_after} memories in store.")
+    except Exception:  # The final count is informational.
+        pass
     print(f"\n  files processed : {stats['files_processed']}")
     print(f"  files skipped   : {stats['files_skipped']}  (unchanged)")
     print(f"  chunks read     : {stats['chunks_read']}")

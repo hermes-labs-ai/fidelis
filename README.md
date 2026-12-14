@@ -30,7 +30,7 @@ A project summary might say “billing migration rolled back.” The original no
 
 ## Try it with one note
 
-Run this quickstart only on a setup with no existing Fidelis installation, service, or data. It uses [Fidelis Memory 0.2.1](https://github.com/hermes-labs-ai/fidelis/releases/tag/v0.2.1), the latest stable release, and requires Python 3.10+, macOS or Ubuntu, and a local [Ollama](https://docs.ollama.com/quickstart) service. Start Ollama if needed (`ollama serve` in a separate terminal). No model API key is required.
+Run this quickstart only on a setup with no existing Fidelis installation, service, or data. It uses [Fidelis Memory 0.2.1](https://github.com/hermes-labs-ai/fidelis/releases/tag/v0.2.1), the stable release verified for this preview, and requires Python 3.10+, macOS or Ubuntu, and a local [Ollama](https://docs.ollama.com/quickstart) service. Start Ollama if needed (`ollama serve` in a separate terminal). No model API key is required.
 
 If Fidelis is already installed, use the documentation for your installed version. To return from `0.3.0rc2` to a prior `0.2.1` installation, follow the [preview rollback instructions](docs/releases/0.3.0rc2.md#upgrade-and-rollback) to restore the previous package environment and the pre-upgrade backups of your store and queue.
 
