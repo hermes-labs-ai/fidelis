@@ -96,7 +96,7 @@ def test_readme_scopes_no_telemetry_claim_to_documented_defaults():
     assert "no outbound network calls" not in readme
 
 
-def test_preview_install_guides_and_experimental_formula_share_the_package_pin():
+def test_claude_install_guide_and_experimental_formula_share_the_package_pin():
     version = _package_version()
     expected = f"fidelis-memory=={version}"
     commands = re.findall(r'uvx --from "([^"]+)"', (ROOT / "claude-plugin/README.md").read_text())
@@ -106,3 +106,22 @@ def test_preview_install_guides_and_experimental_formula_share_the_package_pin()
     assert f'version "{version}"' in formula
     license_id = re.search(r'^license = "([^"]+)"', (ROOT / "pyproject.toml").read_text(), re.MULTILINE)
     assert license_id and f'license "{license_id.group(1)}"' in formula
+
+
+def test_release_metadata_binds_client_launchers_and_version_urls():
+    version = _package_version()
+    code_meta = json.loads((ROOT / "codemeta.json").read_text())
+    assert code_meta["version"] == version
+    assert code_meta["downloadUrl"] == f"https://pypi.org/project/fidelis-memory/{version}/"
+    assert code_meta["releaseNotes"] == (
+        f"https://github.com/hermes-labs-ai/fidelis/releases/tag/v{version}"
+    )
+
+    for plugin in ("plugin.json", "claude-plugin/.claude-plugin/plugin.json"):
+        assert json.loads((ROOT / plugin).read_text())["version"] == version, plugin
+    for path in ("mcp.json", "claude-plugin/.mcp.json"):
+        launcher = json.loads((ROOT / path).read_text())["mcpServers"]["fidelis"]
+        assert launcher["command"] == "uvx", path
+        assert launcher["args"] == [
+            "--from", f"fidelis-memory=={version}", "fidelis", "mcp", "serve",
+        ], path

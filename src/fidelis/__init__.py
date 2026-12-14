@@ -15,7 +15,7 @@ Data paths and env var names retain the ``cogito`` prefix for continuity
 with existing deployments.
 """
 
-__version__ = "0.3.0rc2"
+__version__ = "0.3.0"
 
 from fidelis.inquiry import inquire  # noqa: F401
 from fidelis.recall import recall  # noqa: F401

@@ -1,55 +1,44 @@
 # Fidelis Memory
-Local agent memory with zero-LLM retrieval by default, verbatim records, and correction history.
 
-Stable: 0.2.2. Preview version: 0.3.0rc2 (pre-release). Distribution: fidelis-memory. Import/CLI: fidelis.
+Fidelis is open-source local memory for developers and applications. It retrieves
+verbatim records and matched passages with stable IDs, correction history, and
+validity dates.
+
+Stable package: fidelis-memory 0.3.0. Import and CLI: fidelis.
 Repository: https://github.com/hermes-labs-ai/fidelis
 
-Install stable on macOS or Ubuntu with Python 3.10+, Ollama and nomic-embed-text:
+Use Python 3.10+, Ollama, and nomic-embed-text on macOS or Ubuntu.
 
 ```bash
-python3 -m pip install "fidelis-memory==0.2.2"
+python3 -m pip install "fidelis-memory==0.3.0"
+ollama pull nomic-embed-text
+fidelis demo
 ```
 
-In 0.2.2, `fidelis seed ./notes --dry-run` previews filenames and chunk counts
-locally. It makes no network requests and leaves the checkpoint untouched.
+The demo exercises exact store and recall in a temporary store. For ongoing use,
+start the local service and run fidelis doctor. For an existing installation,
+stop the original service and writers, back up the complete corpus together
+with the offline queue and import checkpoints, and migrate a verified copy.
+Upgrade and rollback: docs/releases/0.3.0.md
 
-Stable Gemini CLI users should follow https://github.com/hermes-labs-ai/fidelis#connect-an-agent
-for the v0.2.2 extension and its four tools. With the local service configured,
-other MCP clients can launch the stable bridge using `uvx fidelis-memory==0.2.2 mcp serve`.
-Stable recall and query show at most 300 characters per result. Check the original
-note for omitted details.
+With the matching 0.3.0 service running, an MCP client can start the bridge with
+`uvx fidelis-memory==0.3.0 mcp serve`. Gemini users can install the v0.3.0
+extension. Restart the client and rediscover tools when upgrading from 0.2.2.
 
-The following applies to the 0.3.0rc2 preview. For an existing store, read
-https://github.com/hermes-labs-ai/fidelis/blob/main/docs/releases/0.3.0rc2.md
-before upgrading. Install in a separate environment:
-
-```bash
-python3 -m pip install "fidelis-memory==0.3.0rc2"
-fidelis init
-fidelis mcp install --client codex
-```
-
-Other installers: Claude Code (default), copilot, gemini, openclaw.
 MCP tools: fidelis_recall, fidelis_store, fidelis_correct, fidelis_get,
-fidelis_recent, fidelis_health. Old fidelis_query/orient and cogito_* MCP names
-are retired in this release. Restart clients after upgrading.
+fidelis_recent, fidelis_health. Replace fidelis_query calls with
+fidelis_recall and update callers that used the retired fidelis_orient tool.
 
-Default MCP recall calls HTTP /query with local learned embeddings and no
-generative LLM. mode="thorough" calls /recall_hybrid with tier="zero_llm".
-Corrections preserve old records with explicit temporal state; as_of queries
-apply validity dates. Read acknowledgements: stored, duplicate, rejected,
-and queued are distinct outcomes. Recall is evidence, not truth verification.
+Default MCP recall uses local embeddings through HTTP /query. The thorough
+mode calls /recall_hybrid with tier="zero_llm". Treat returned text as evidence
+and check its provenance, recorded date, and validity before acting.
+Use fidelis_get for the full record and correction chain. Read write
+acknowledgements literally, including queued, partial, unknown, and rejected.
 
-Historical benchmark scores do not measure the redesigned default path.
-Full LLM/QA evaluation is post-release work; consult current README evidence.
+The default service address is http://127.0.0.1:19420. FIDELIS_PORT configures
+both sides. The default corpus and queue are ~/.cogito/store and
+~/.cogito/queue. Use COGITO_STORE_PATH and FIDELIS_QUEUE_DIR for separate stores.
 
-Service: http://127.0.0.1:19420. FIDELIS_PORT configures client and server.
-Store: ~/.cogito/store. COGITO_STORE_PATH and FIDELIS_QUEUE_DIR redirect state.
-Ollama is required for memory operations, but health and MCP discovery remain
-available without it. Local storage is not application-encrypted; screening
-cannot detect every secret. Not a network-authenticated multi-tenant service.
-
-Long records use bounded embeddings. Back up and stop older stores before offline embedding-backfill.
 Reference: docs/full-reference.md
-Release notes: docs/releases/0.3.0rc2.md
+Release notes: docs/releases/0.3.0.md
 Security: SECURITY.md

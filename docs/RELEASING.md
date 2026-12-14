@@ -5,8 +5,8 @@
 Fidelis uses Semantic Versioning for the installable `fidelis-memory` package.
 While the major version is zero, the public API is still evolving:
 
-- `0.3.0rc2` is the redesigned memory pre-release: six MCP tools, explicit
-  corrections and validity dates, with public install safeguards retained.
+- `0.3.0` is the stable local release with six MCP tools, explicit corrections,
+  validity dates, passage retrieval, and verified corpus recovery.
 - Breaking pre-1.0 changes require a minor version and migration notes.
 - `1.0.0` requires an explicitly stable public contract.
 
@@ -41,8 +41,7 @@ Use this order in the GitHub release body:
 6. **Known limits:** link to the README section; never hide a non-fit.
 7. **Next:** link to the outcome-gated roadmap without presenting it as shipped.
 
-For this candidate use [`releases/0.3.0rc2.md`](releases/0.3.0rc2.md) and
-mark the GitHub release as a pre-release.
+Use [`releases/0.3.0.md`](releases/0.3.0.md) for the stable release notes.
 
 ## Release sequence
 

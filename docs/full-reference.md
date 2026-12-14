@@ -1,9 +1,9 @@
-# Fidelis Memory 0.3.0rc2 reference
+# Fidelis Memory 0.3.0 reference
 
 ## Install and run
 
 ```bash
-python3 -m pip install "fidelis-memory==0.3.0rc2"
+python3 -m pip install "fidelis-memory==0.3.0"
 ollama pull nomic-embed-text
 fidelis init
 fidelis mcp install --client codex
@@ -16,7 +16,7 @@ legacy `COGITO_PORT`. The MCP stdio command is `fidelis mcp serve` (or
 
 ## Seed acknowledgements
 
-In 0.3.0rc2, `fidelis seed ./notes --dry-run` lists local file names, chunk
+In 0.3.0, `fidelis seed ./notes --dry-run` lists local file names, chunk
 counts and character counts. It skips network calls, curation, checkpoint
 checks and writes. Counts include previously imported chunks.
 
@@ -24,7 +24,7 @@ Stable 0.2.2 also previews locally. It shows filenames and chunk counts,
 skipping unchanged files unless you pass `--force`. It leaves the checkpoint
 untouched. In 0.2.1, a dry run could send notes to a configured curator.
 
-In the preview, run one import with `fidelis seed ./notes`. Exit 1 means a failure or ambiguous
+Run an import with `fidelis seed ./notes`. Exit 1 means a failure or ambiguous
 legacy checkpoint. Exit 2 means this run queued writes without other failures.
 Queued records belong to the server replay queue. Check `/stats` for pending
 and dead-letter counts. An unchanged rerun can skip those submissions, so an
@@ -184,8 +184,8 @@ queue and checkpoints saved at the same point before restarting writers.
 Retain any post-upgrade writes and their checkpoints in a separate copy.
 
 Run the [synthetic upgrade and rollback proof](../scripts/verify_corpus_upgrade.py)
-with separate public 0.2.2 and 0.3.0rc2 environments and a local
-`nomic-embed-text` model. It checks exact IDs, source text, spans, and
+with the published 0.2.2 wheel, a separate 0.3.0 environment, and local
+`nomic-embed-text`. Pass `--candidate-version 0.3.0`. It checks exact IDs, source text, spans, and
 correction links across the upgrade and restored service.
 The [preview upgrade proof](../scripts/verify_preview_upgrade.py) seeds RC1
 with a correction before upgrading. It checks historical recall, the buried
@@ -279,7 +279,7 @@ to that collection.
 Restore the complete pre-backfill backup with all clients stopped if a rollback
 is required. Restoring the backup also rolls back any writes made since it was
 taken. Keep the temporal sidecar and queue in sync with the store and follow
-the [upgrade and rollback instructions](releases/0.3.0rc2.md#upgrade-and-rollback)
+the [upgrade and rollback instructions](releases/0.3.0.md#upgrade-and-rollback)
 when also changing the installed Fidelis version.
 
 ## Write acknowledgements
@@ -507,12 +507,12 @@ the entire corpus. Without
 BM25 the dense path remains available. Install the extra with:
 
 ```bash
-python3 -m pip install "fidelis-memory[hybrid]==0.3.0rc2"
+python3 -m pip install "fidelis-memory[hybrid]==0.3.0"
 ```
 
-Legacy optional filter/flagship tiers can call configured model endpoints. They
-are not the default MCP modes. Historical benchmarks of those pipelines must
-not be attributed to the redesigned fast path. Full QA evaluation is deferred.
+The optional legacy filter and flagship tiers can call configured model
+endpoints. Use the [default MCP recall benchmark](../bench/mcp_grounded/README.md)
+for measured grounded answers through the default path.
 
 ## Retrieval coverage
 
@@ -573,13 +573,12 @@ upgrade; preserve the old environment for rollback. See [SECURITY.md](../SECURIT
 
 ## Native Gemini extension
 
-For stable 0.2.2, follow the [four-tool setup](../README.md#connect-an-agent).
-For the six-tool 0.3.0rc2 preview, run the matching local service and put
-`uvx` on your PATH. Use this extension as your only Fidelis registration
-in Gemini.
+Run the 0.3.0 local service and put `uvx` on your PATH. Use this extension
+as your only Fidelis registration in Gemini. Existing 0.2.2 users can
+follow the [upgrade instructions](releases/0.3.0.md#upgrade-and-rollback).
 
 ```sh
-gemini extensions install https://github.com/hermes-labs-ai/fidelis --ref=v0.3.0rc2
+gemini extensions install https://github.com/hermes-labs-ai/fidelis --ref=v0.3.0
 ```
 
-`gemini-extension.json` pins the same PyPI package as this checkout’s server.json. The public MCP Registry stays on stable 0.2.2.
+The Gemini extension and MCP Registry manifests pin the 0.3.0 PyPI package.
