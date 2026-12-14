@@ -1,4 +1,4 @@
-"""Prove a temporal corpus survives upgrading from the published RC1 and rolling back."""
+"""Prove a temporal corpus survives an upgrade and rollback from a published preview."""
 from __future__ import annotations
 
 import argparse
@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 from verify_corpus_upgrade import DIGEST, MODEL, api, command, identity, require, server
 
-PRIOR_VERSION = "0.3.0rc1"
+PRIOR_VERSIONS = ("0.3.0rc1", "0.3.0rc2")
 TAIL = "The chronometer calibration lock opens with a quartz prism."
 ORIGINAL = "The weather report describes mild clouds and a slight breeze. " * 750 + TAIL
 REPLACEMENT = "The chronometer calibration lock now opens with a braided copper key. Revised Δ."
@@ -40,7 +40,7 @@ def historical(call, cutover, ids):
     return hits
 
 
-def exercise(root, prior, candidate, model_url, candidate_version):
+def exercise(root, prior, candidate, model_url, prior_version, candidate_version):
     url = urlsplit(model_url)
     require(
         url.scheme == "http" and ipaddress.ip_address(url.hostname or "").is_loopback
@@ -52,10 +52,10 @@ def exercise(root, prior, candidate, model_url, candidate_version):
             for row in api(model_url, "api/tags")["models"]),
         "The pinned embedding model is missing",
     )
-    runtime = [identity(prior, root, PRIOR_VERSION), identity(candidate, root, candidate_version)]
+    runtime = [identity(prior, root, prior_version), identity(candidate, root, candidate_version)]
 
     def corpus(*args):
-        return command(candidate, root, "-m", "fidelis.cli", "corpus", *args, local_source=True)
+        return command(candidate, root, "-m", "fidelis.cli", "corpus", *args)
 
     def restore(name, backup):
         return corpus(
@@ -63,37 +63,37 @@ def exercise(root, prior, candidate, model_url, candidate_version):
             "--output", root / name,
         )["store"]
 
-    old_store = root / "rc1-store"
-    with server(prior, root / "rc1", old_store, model_url, PRIOR_VERSION) as call:
-        old = call("store", text=ORIGINAL, source="synthetic:rc1-manual",
+    old_store = root / "prior-store"
+    with server(prior, root / "prior", old_store, model_url, prior_version) as call:
+        old = call("store", text=ORIGINAL, source="synthetic:preview-manual",
                    event_at="2024-03-01", valid_from="2024-03-02")
-        distractor = call("store", text=DISTRACTOR, source="synthetic:rc1-other")
+        distractor = call("store", text=DISTRACTOR, source="synthetic:preview-other")
         new = call(
-            "store", text=REPLACEMENT, source="synthetic:rc1-correction",
+            "store", text=REPLACEMENT, source="synthetic:preview-correction",
             supersedes=[old["id"]], event_at="2024-04-01", valid_from="2024-04-02",
         )
         require(
             all(row["status"] == "stored" for row in (old, distractor, new)),
-            "RC1 did not confirm every fixture write",
+            "The prior service did not confirm every fixture write",
         )
         ids = [row["id"] for row in (old, distractor, new)]
-        require(len(set(ids)) == 3, "RC1 did not assign distinct stable IDs")
+        require(len(set(ids)) == 3, "The prior service did not assign distinct stable IDs")
         before = [record(call, record_id) for record_id in ids]
         cutover = before[1]["recorded_at"]
         require(
             [row["text"] for row in before] == [ORIGINAL, DISTRACTOR, REPLACEMENT]
             and [row["source"] for row in before]
-            == ["synthetic:rc1-manual", "synthetic:rc1-other", "synthetic:rc1-correction"]
+            == ["synthetic:preview-manual", "synthetic:preview-other", "synthetic:preview-correction"]
             and before[0]["temporal"]["status"] == "superseded"
             and before[2]["temporal"]["event_at"] == "2024-04-01T00:00:00Z"
             and before[2]["temporal"]["valid_from"] == "2024-04-02T00:00:00Z"
             and [row["id"] for row in before[0]["superseded_by"]] == [ids[2]]
             and [row["id"] for row in before[2]["supersedes"]] == [ids[0]],
-            "RC1 did not persist the exact fixture or the correction links",
+            "The prior service did not persist the exact fixture and correction links",
         )
         before_hits = historical(call, cutover, ids)
 
-    backup = corpus("backup", "--store", old_store, "--output", root / "rc1-backup")
+    backup = corpus("backup", "--store", old_store, "--output", root / "prior-backup")
     upgraded = restore("upgrade", backup)
     backfill = (
         "-m", "fidelis.cli", "embedding-backfill", "--store", upgraded,
@@ -110,10 +110,10 @@ def exercise(root, prior, candidate, model_url, candidate_version):
     checked = [batch["progress"]["checked"] for batch in batches]
     require(
         checked == [1, 2, 3] and batches[-1]["coverage"] == "complete_proven_at_backfill",
-        "RC1 backfill did not resume through the entire corpus",
+        "Backfill did not resume through the entire corpus",
     )
-    with server(candidate, root / "rc2", upgraded, model_url, candidate_version) as call:
-        require([record(call, x) for x in ids] == before, "RC2 changed stored evidence")
+    with server(candidate, root / "candidate", upgraded, model_url, candidate_version) as call:
+        require([record(call, x) for x in ids] == before, "The candidate changed stored evidence")
         hits = historical(call, cutover, ids)
         rank_one = hits[0]
         spans = rank_one.get("matched_spans", [])
@@ -125,11 +125,11 @@ def exercise(root, prior, candidate, model_url, candidate_version):
                 and span["text"] == ORIGINAL[span["start"]:span["end"]]
                 for span in spans
             ),
-            "RC2 lost the exact buried span in historical recall",
+            "The candidate lost the exact buried span in historical recall",
         )
 
     rollback = restore("rollback", backup)
-    with server(prior, root / "rc1-rollback", rollback, model_url, PRIOR_VERSION) as call:
+    with server(prior, root / "rollback-service", rollback, model_url, prior_version) as call:
         require([record(call, x) for x in ids] == before, "Rollback changed stored evidence")
         rollback_hits = historical(call, cutover, ids)
     def signature(rows):
@@ -157,15 +157,16 @@ def exercise(root, prior, candidate, model_url, candidate_version):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prior-python", required=True, type=Path)
+    parser.add_argument("--prior-version", choices=PRIOR_VERSIONS, default=PRIOR_VERSIONS[0])
     parser.add_argument("--candidate-python", required=True, type=Path)
-    parser.add_argument("--candidate-version", default="0.3.0rc2")
+    parser.add_argument("--candidate-version", default="0.3.0")
     parser.add_argument("--ollama-url", required=True)
     parser.add_argument("--scratch", required=True, type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="fidelis-preview-upgrade-", dir=args.scratch) as path:
         receipt = exercise(
             Path(path), args.prior_python.absolute(), args.candidate_python.absolute(),
-            args.ollama_url, args.candidate_version,
+            args.ollama_url, args.prior_version, args.candidate_version,
         )
     print(json.dumps(receipt, indent=2))
 

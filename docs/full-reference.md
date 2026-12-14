@@ -323,6 +323,9 @@ on POSIX systems.
 At the limit, new records and corrections receive `rejected` with
 `reason: "budget_exceeded"`. Verified duplicates consume no additional slot;
 their current stored text and user must match, even after a native update.
+When a write declares a source, a duplicate must carry the same source.
+Identical text with another declared source has its own record and counts
+toward the limit.
 The capacity guard permits native memory updates and deletions at the limit.
 Lowering the limit preserves existing data and holds new admissions until there
 is headroom. Reads remain available.

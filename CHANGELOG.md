@@ -16,6 +16,8 @@
 - Bound retained records across writes and queue replay. Preserve stable
   queued IDs, report partial and unknown writes, and hold uncertain seed
   inputs until the operator reconciles the receipt.
+- Preserve independent source attribution when different declared sources
+  contain identical text. A retry with the same source reuses the record ID.
 - Add a disposable `fidelis demo` that verifies exact store and recall.
   `fidelis doctor` checks the service, runtime dependencies, and Ollama model.
 - Add a [grounded-answer MCP replay](bench/mcp_grounded/README.md) and local
