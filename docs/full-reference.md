@@ -527,7 +527,7 @@ historical backfill for the active snapshot.
 | `rerank` | `ok`, `partial`, `failed`, or `not_run`. |
 | `failed_probes` | Number of candidate probes that failed. |
 | `historical_index` | `legacy_unverified` without a current scope receipt, `partial` for an incomplete scan, or `complete_proven_at_backfill`. See the [offline backfill procedure](#backfill-existing-embedding-coverage). |
-| `canonical_embedding` | `available` when scoped canonical vectors match the active digest, `unverified` when some vectors have a different or unknown digest, or `incompatible` when canonical dimensions differ. Verified active-revision passages and scoped lexical postings can still retrieve the corresponding records. |
+| `canonical_embedding` | `available` when scoped canonical vectors match the active digest, `unverified` when the scope contains a different or unknown digest or exceeds the verification bound on older Chroma, or `incompatible` when canonical dimensions differ. Verified active-revision passages and scoped lexical postings can still retrieve the corresponding records. |
 | `passage_search` | `available`, `unavailable`, or `not_run`. If the passage index is unavailable, available canonical and lexical hits remain eligible and query coverage is partial. |
 | `sparse_search` | `ok`, `incomplete`, `budget_exhausted`, `failed`, or `not_run` for exact lexical candidate search. `incomplete` records a write or cleanup gap. A gap, failure or budget limit makes query coverage partial. |
 

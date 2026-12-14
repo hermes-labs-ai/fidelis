@@ -387,7 +387,24 @@ class PassageIndex:
         scope = {
             "$and": [{"user_id": user_id}, {_CANONICAL_MODEL: {"$ne": self.windows.model_digest}}],
         }
-        return bool(collection.get(where=scope, limit=1, include=[])["ids"])
+        if collection.get(where=scope, limit=1, include=[])["ids"]:
+            return True
+
+        import chromadb
+
+        if not chromadb.__version__.startswith("0."):
+            return False
+        # Older Chroma can omit missing metadata from inequality filters.
+        # Prove attribution for a bounded scope using the ranking filter.
+        scoped = collection.get(
+            where={"user_id": user_id}, limit=_EXACT_SCAN_LIMIT + 1, include=[],
+        )["ids"]
+        if len(scoped) > _EXACT_SCAN_LIMIT:
+            return True
+        if not scoped:
+            return False
+        verified = collection.get(ids=scoped, where=self._canonical_scope(user_id), include=[])["ids"]
+        return len(verified) != len(scoped)
 
     def _query(self, collection, vectors, user_id: str, fetch: int, *, passages: bool):
         where = {"user_id": user_id} if passages else self._canonical_scope(user_id)
