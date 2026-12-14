@@ -1,0 +1,165 @@
+{
+  "acceptance": {
+    "distinctive_crowded_query_top_one": true,
+    "distinctive_duplicate_fact_query_top_two": true,
+    "distinctive_hybrid_query_top_two": true,
+    "diverse_controls_exercise_more_model_inputs": true,
+    "diverse_middle_distinct_matches": true,
+    "earlier_eligible_record_top_one": true,
+    "expected_candidate_source": true,
+    "expected_embedding_model": true,
+    "four_distinct_canonical_writes": true,
+    "loaded_candidate_source": true,
+    "long_suffix_reciprocal_top_one": true,
+    "semantic_and_exact_control_top_one": true,
+    "short_suffix_reciprocal_top_one": true,
+    "six_paraphrases_without_lexical_overlap": true,
+    "stored_canonical_records": true,
+    "strict_model_profiles": true,
+    "strict_writes_without_model_errors": true,
+    "verified_fact_source_spans": true
+  },
+  "as_of": {
+    "hybrid_rank": 1,
+    "hybrid_returned": 1,
+    "query_rank": 1,
+    "query_returned": 1
+  },
+  "crowded_controls": {
+    "duplicate_fact_matched_suffix": true,
+    "duplicate_fact_query_rank": 2,
+    "full_query_matched_suffix": true,
+    "full_query_rank": 1,
+    "hybrid_rank": 26,
+    "query_rank": null
+  },
+  "dependencies": {
+    "bm25s": "0.3.17",
+    "chromadb": "1.5.9",
+    "mem0ai": "2.2.1",
+    "ollama": "0.6.5"
+  },
+  "diverse_middle_paraphrase_spans": [
+    {
+      "canonical_slice": true,
+      "contains_fact": false,
+      "range": [
+        149139,
+        149680
+      ]
+    },
+    {
+      "canonical_slice": true,
+      "contains_fact": true,
+      "range": [
+        73618,
+        75646
+      ]
+    }
+  ],
+  "full_replay_sha256": "46e42da98f03756dba4681eda59997fcc48a83488ca0452c899ac3d01ad88832",
+  "groups": {
+    "diverse": {
+      "queries": {
+        "end_b_exact": {
+          "exact_fact_in_canonical_span": true,
+          "rank": 1
+        },
+        "end_b_paraphrase": {
+          "exact_fact_in_canonical_span": true,
+          "rank": 1
+        },
+        "end_exact": {
+          "exact_fact_in_canonical_span": true,
+          "rank": 1
+        },
+        "end_paraphrase": {
+          "exact_fact_in_canonical_span": true,
+          "rank": 1
+        },
+        "middle_exact": {
+          "exact_fact_in_canonical_span": true,
+          "rank": 1
+        },
+        "middle_paraphrase": {
+          "exact_fact_in_canonical_span": true,
+          "rank": 1
+        }
+      },
+      "writes": {
+        "a": {
+          "embedding_inputs": 82,
+          "exact_record": true,
+          "model_requests": 6,
+          "prompt_tokens": 32769,
+          "wall_ms": 1296.79
+        },
+        "b": {
+          "embedding_inputs": 82,
+          "exact_record": true,
+          "model_requests": 6,
+          "prompt_tokens": 32766,
+          "wall_ms": 1286.16
+        }
+      }
+    },
+    "repeated": {
+      "queries": {
+        "end_b_exact": {
+          "exact_fact_in_canonical_span": true,
+          "rank": 1
+        },
+        "end_b_paraphrase": {
+          "exact_fact_in_canonical_span": true,
+          "rank": 1
+        },
+        "end_exact": {
+          "exact_fact_in_canonical_span": true,
+          "rank": 1
+        },
+        "end_paraphrase": {
+          "exact_fact_in_canonical_span": true,
+          "rank": 1
+        },
+        "middle_exact": {
+          "exact_fact_in_canonical_span": true,
+          "rank": 1
+        },
+        "middle_paraphrase": {
+          "exact_fact_in_canonical_span": true,
+          "rank": 1
+        }
+      },
+      "writes": {
+        "a": {
+          "embedding_inputs": 10,
+          "exact_record": true,
+          "model_requests": 3,
+          "prompt_tokens": 3174,
+          "wall_ms": 201.37
+        },
+        "b": {
+          "embedding_inputs": 10,
+          "exact_record": true,
+          "model_requests": 3,
+          "prompt_tokens": 3170,
+          "wall_ms": 180.8
+        }
+      }
+    }
+  },
+  "harness_sha256": {
+    "followup/replay.py": "b0b920272ad902f0de1fa4a27be23a93c5eec7e476a9a3d8280b86d192648fb7",
+    "followup/run.sh": "d5a8da6ac9256590f21185616ffca180d5b921167720bd92ee2b932fc9cd78fc",
+    "measure_windows.py": "bc1deec853964956f4c996cb6a4c094cb333138bb56fc4170fe04e151793d3b7",
+    "probe.py": "608641b96dfa34f3f85d1a9627f7e657c40abdbddde330bb483132609771307d"
+  },
+  "model": "nomic-embed-text",
+  "model_digest": "0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f",
+  "ollama": "0.40.22",
+  "python": "3.12.13",
+  "release_commit": "a812b44d0f71776117e492e6c1770121dd5e340f",
+  "release_tag": "v0.3.0rc2",
+  "source_manifest_sha256": "2875a4851af2d3a765bc5de2c033edecfbcdee5d6ddc9763738513c0192fd2b6",
+  "wheel_sha256": "6281f3b389780a07f7563d2a5a7ce7becfb370097697bb8cdba8548cc719ffca"
+}
