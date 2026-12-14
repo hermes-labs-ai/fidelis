@@ -186,6 +186,11 @@ def _event_state(store, event):
     return "unknown", payload
 
 
+def seed_destination(owner: str, user_id: str) -> str:
+    """Derive the import scope from the persistent store and collection owner."""
+    return hashlib.sha256(f"fidelis-seed\0{owner}\0{user_id}".encode()).hexdigest()
+
+
 class StoreBudget:
     """Serialize admission, keeping Chroma and retained queue files authoritative.
 

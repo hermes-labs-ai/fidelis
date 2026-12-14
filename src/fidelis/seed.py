@@ -20,12 +20,13 @@ Usage:
     cogito seed ~/memory/ --add                    # use /add (mem0 extraction) instead
 
 State is tracked in ~/.cogito/seeded.json (file path → mtime hash).
-Checkpoints are scoped to the server URL. Review older notes before using --resend-legacy.
+Checkpoints follow the store, collection and user. Verify older acknowledgements before reuse.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import sys
 import time
 import urllib.error
@@ -35,6 +36,8 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from filelock import FileLock
+
+from fidelis.budget import _unapplied_store, seed_destination
 
 
 # ── chunking ───────────────────────────────────────────────────────────────
@@ -241,12 +244,13 @@ def _hash_text(text: str) -> str:
 
 # ── HTTP ────────────────────────────────────────────────────────────────────
 
-def _write(base_url: str, text: str, *, use_add: bool) -> tuple[str, list[str], str | None]:
+def _write(base_url: str, text: str, *, use_add: bool, destination: str) -> tuple[str, list[str], str | None]:
     """Count only explicit storage acknowledgements. A queue ID is not a fact."""
     route = "add" if use_add else "store"
     req = urllib.request.Request(
-        f"{base_url}/{route}", data=json.dumps({"text": text}).encode(),
-        headers={"Content-Type": "application/json"}, method="POST",
+        f"{base_url}/seed/{route}", data=json.dumps({"text": text}).encode(),
+        headers={"Content-Type": "application/json", "Fidelis-Seed-Destination": destination},
+        method="POST",
     )
     with urllib.request.urlopen(req, timeout=120 if use_add else 30) as resp:
         result = json.loads(resp.read())
@@ -272,20 +276,36 @@ def _write(base_url: str, text: str, *, use_add: bool) -> tuple[str, list[str], 
     raise ValueError(f"/{route} did not acknowledge the write")
 
 
-def _check_server(base_url: str) -> int:
+def _check_server(base_url: str) -> tuple[str, str]:
     try:
-        with urllib.request.urlopen(f"{base_url}/health", timeout=5) as resp:
-            return json.loads(resp.read()).get("count", 0)
-    except urllib.error.URLError as e:
-        raise RuntimeError("cogito server not reachable") from e
+        with urllib.request.urlopen(f"{base_url}/seed-destination", timeout=30) as resp:
+            result = json.loads(resp.read())
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            raise RuntimeError("Use a matching Fidelis server that reports its seed destination.") from exc
+        raise RuntimeError("Seed destination is unavailable. Check the server and store.") from exc
+    except (urllib.error.URLError, TimeoutError) as exc:
+        raise RuntimeError("Could not reach the Fidelis server to verify the seed destination.") from exc
+    except ValueError as exc:
+        raise RuntimeError("Server returned an invalid seed destination.") from exc
+    if isinstance(result, dict):
+        destination, user_id = result.get("destination"), result.get("user_id")
+        if (isinstance(destination, str) and re.fullmatch(r"[0-9a-f]{64}", destination)
+                and isinstance(user_id, str) and user_id):
+            return destination, user_id
+    raise RuntimeError("Server returned an invalid seed destination.")
+
+
+def _item_key(destination: str, file_key: str, file_hash: str, index: int, text: str, mode: str) -> str:
+    if mode == "verbatim":
+        return f"{destination}:{_hash_text(text)}"
+    return f"{mode}:{_hash_text(json.dumps([file_key, file_hash, index, text]))}"
 
 
 # ── core ────────────────────────────────────────────────────────────────────
 
-def _curated_dead_letter(receipt: str, user_id: str) -> str | None:
+def _curated_dead_letter(receipt: str, user_id: str, destination: str) -> str | None:
     """Read one local recovery file. The caller must also match its receipt hash."""
-    import re
-
     from fidelis.degrade import _dead_dir
 
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", receipt):
@@ -296,9 +316,11 @@ def _curated_dead_letter(receipt: str, user_id: str) -> str | None:
             return None
         record = json.loads(matches[0].read_text())
         if (isinstance(record, dict) and record.get("id") == receipt
-                and record.get("kind") == "store" and record.get("user_id") == user_id
+                and _unapplied_store(record) and record.get("user_id") == user_id
                 and isinstance(record.get("text"), str) and record["text"].strip()):
-            return record["text"]
+            owner = record.get("_budget_owner")
+            if owner is None or (isinstance(owner, str) and seed_destination(owner, user_id) == destination):
+                return record["text"]
     except (OSError, ValueError):
         return None
     return None
@@ -371,8 +393,8 @@ def seed(
             print(f"  {path.name}: {len(chunks)} chunk(s), {sum(map(len, chunks))} characters")
         return stats
 
-    if sum((adopt_legacy, resend_legacy, retry_queued is not None)) > 1:
-        print("Choose only one recovery option.", file=sys.stderr)
+    if resend_legacy and (adopt_legacy or retry_queued is not None):
+        print("--resend-legacy cannot be combined with adoption or queued recovery.", file=sys.stderr)
         stats["errors"] += 1
         return stats
 
@@ -390,12 +412,18 @@ def seed(
             print("[fidelis seed] No curation endpoint — storing chunks verbatim via /store (no extraction)")
             verbatim_fallback = True
 
+    base_url = base_url.rstrip("/")
     try:
-        count_before = _check_server(base_url)
-        print(f"[cogito seed] Server OK — {count_before} memories before seeding")
-    except RuntimeError as e:
-        print(f"Error: {e}", file=sys.stderr)
-        sys.exit(1)
+        destination, user_id = _check_server(base_url)
+    except RuntimeError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        stats["errors"] += 1
+        return stats
+    if user_id != cfg.get("user_id", "agent"):
+        print("Seed user differs from the server namespace. Check COGITO_USER_ID.", file=sys.stderr)
+        stats["errors"] += 1
+        return stats
+    legacy_destination = _hash_text(json.dumps([base_url, user_id]))
 
     if use_add:
         mode = "/add (mem0 extraction)"
@@ -414,23 +442,24 @@ def seed(
             print("Cannot read seed checkpoints. Inspect and restore them before retrying.", file=sys.stderr)
             stats["errors"] += 1
             return stats
-        user_id = cfg.get("user_id", "agent")
-        destination = _hash_text(json.dumps([base_url.rstrip("/"), user_id]))
+        legacy_retry = False
         recovered = None
         if retry_queued and any(
             key.startswith("queued:curated:") and key.endswith(":" + retry_queued)
             for key in chunk_state
         ):
-            recovered = _curated_dead_letter(retry_queued, user_id)
+            recovered = _curated_dead_letter(retry_queued, user_id, destination)
             if not recovered or use_add:
-                print("Expected one matching curated dead letter for this user.", file=sys.stderr)
+                print("Expected one matching curated dead letter for this destination.", file=sys.stderr)
                 stats["errors"] += 1
                 return stats
             verbatim_fallback = False
         elif retry_queued:
             verbatim_fallback = not use_add
+        item_mode = "verbatim" if verbatim_fallback else ("add" if use_add else "curated")
         for path in all_files:
             file_key = f"{destination}:{path}"
+            legacy_file_key = f"{legacy_destination}:{path}"
             try:
                 file_hash = _file_hash(path)
             except OSError as exc:
@@ -447,9 +476,12 @@ def seed(
                     print(f"  [=] {path.name}  (unchanged)")
                 continue
 
-            legacy_file = state.get(str(path)) == file_hash and file_key not in state
+            legacy_file = file_key not in state and (
+                state.get(str(path)) == file_hash
+                or state.get(legacy_file_key) in {file_hash, f"adopted:{file_hash}"}
+            )
             if legacy_file and not (resend_legacy or adopt_legacy or retry_queued):
-                print(f"  [!] {path.name}: legacy checkpoint has no destination. "
+                print(f"  [!] {path.name}: legacy checkpoint has no verified store identity. "
                       "Verify before choosing --adopt-legacy or --resend-legacy.", file=sys.stderr)
                 stats["errors"] += 1
                 continue
@@ -491,34 +523,51 @@ def seed(
                         stats["errors"] += 1
                         continue
                 for item in items:
-                    # Retain unscoped checkpoint entries for older installations.
-                    if verbatim_fallback:
-                        digest = _hash_text(item)
-                        key = f"{destination}:{digest}"
-                        if adopt_legacy and digest in chunk_state:
-                            chunk_state.add(key)
-                        if (not resend_legacy and not retry_queued
-                                and key not in chunk_state and digest in chunk_state):
-                            print(f"  [!] chunk {i}: legacy acknowledgement has no destination. "
-                                  "Verify before choosing --adopt-legacy or --resend-legacy.", file=sys.stderr)
-                            stats["errors"] += 1
-                            file_errors += 1
-                            continue
-                    else:
-                        route = "add" if use_add else "curated"
-                        key = route + ":" + _hash_text(json.dumps([file_key, file_hash, i, item]))
-                    queued_key = f"queued:{key}:{retry_queued}"
+                    key = _item_key(destination, file_key, file_hash, i, item, item_mode)
+                    prior_key = _item_key(
+                        legacy_destination, legacy_file_key, file_hash, i, item, item_mode,
+                    )
                     if retry_queued:
-                        # Recovery is deliberately limited to one acknowledged item.
-                        if retry_found or queued_key not in chunk_state:
+                        queued_keys = {f"queued:{key}:{retry_queued}"} & chunk_state
+                        prior_queued = f"queued:{prior_key}:{retry_queued}"
+                        if prior_queued in chunk_state:
+                            legacy_retry = True
+                            if adopt_legacy:
+                                queued_keys.add(prior_queued)
+                        if retry_found or not queued_keys:
                             continue
                         retry_found = True
-                    elif key in chunk_state:
-                        if verbose:
-                            print(f"      [{i}/{len(chunks)}] already acknowledged, skip")
-                        continue
+                    else:
+                        has_legacy = prior_key in chunk_state or (
+                            verbatim_fallback and _hash_text(item) in chunk_state
+                        )
+                        if key not in chunk_state and has_legacy and not resend_legacy:
+                            if adopt_legacy:
+                                chunk_state.add(key)
+                            else:
+                                print(f"      [!] chunk {i}: legacy acknowledgement has no verified "
+                                      "store identity. Verify before choosing --adopt-legacy or "
+                                      "--resend-legacy.", file=sys.stderr)
+                                stats["errors"] += 1
+                                file_errors += 1
+                                continue
+                        if key in chunk_state:
+                            if verbose:
+                                print(f"      [{i}/{len(chunks)}] already acknowledged, skip")
+                            continue
                     try:
-                        status, written, receipt = _write(base_url, item, use_add=use_add)
+                        status, written, receipt = _write(
+                            base_url, item, use_add=use_add, destination=destination,
+                        )
+                    except urllib.error.HTTPError as exc:
+                        problem = (
+                            "destination changed; verify the server and rerun"
+                            if exc.code in {404, 409} else f"HTTP {exc.code}"
+                        )
+                        print(f"      [!] chunk {i}: write failed ({problem})", file=sys.stderr)
+                        file_errors += 1
+                        stats["errors"] += 1
+                        continue
                     except Exception as exc:
                         print(f"      [!] chunk {i}: write failed ({type(exc).__name__})", file=sys.stderr)
                         file_errors += 1
@@ -526,7 +575,7 @@ def seed(
                         continue
                     chunk_state.add(key)
                     if retry_queued:
-                        chunk_state.remove(queued_key)
+                        chunk_state.difference_update(queued_keys)
                     if status == "queued":
                         chunk_state.add(f"queued:{key}:{receipt}")
                         print(f"      queued receipt: {receipt}")
@@ -553,15 +602,14 @@ def seed(
             print(f"      done — +{file_facts} facts  ({file_errors} errors)")
 
         if retry_queued and not retry_found:
-            print("No matching queued receipt for these sources and destination.", file=sys.stderr)
+            if legacy_retry:
+                print("Legacy queued receipt has no verified store identity. Confirm replay failed on "
+                      "this store before using --adopt-legacy with --retry-queued.", file=sys.stderr)
+            else:
+                print("No matching queued receipt for these sources and destination.", file=sys.stderr)
             stats["errors"] += 1
         _write_checkpoint(_chunk_state_path(), sorted(chunk_state))
         _write_checkpoint(_state_path(), state)
-    try:
-        count_after = _check_server(base_url)
-        print(f"\n[cogito seed] Done. {count_after} memories in store.")
-    except Exception:  # The final count is informational.
-        pass
     print(f"\n  files processed : {stats['files_processed']}")
     print(f"  files skipped   : {stats['files_skipped']}  (unchanged)")
     print(f"  chunks read     : {stats['chunks_read']}")

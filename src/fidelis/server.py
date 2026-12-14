@@ -75,7 +75,8 @@ from fidelis.cogito_hermeneutics import (
     merge_candidate_attempts,
     plan_retrieval,
 )
-from fidelis.budget import UnavailableBudget, configure as configure_budget
+from fidelis.budget import StoreBudget, UnavailableBudget, configure as configure_budget
+from fidelis.budget import seed_destination
 from fidelis.config import load, mem0_config
 from fidelis.degrade import (
     _queue_dir,
@@ -1300,6 +1301,16 @@ def make_handler(memory: object, cfg: dict) -> type:
                     if not search_ok:
                         payload["search_error"] = search_err
                     self._json(payload)
+                elif self.path == "/seed-destination":
+                    active = memory.get_for_write() if isinstance(memory, MemoryHolder) else memory
+                    budget = getattr(active, "_fidelis_budget", None)
+                    if not isinstance(budget, StoreBudget):
+                        self._json({"error": "seed destination is unavailable"}, 503)
+                    else:
+                        self._json({
+                            "destination": seed_destination(budget.owner, user_id),
+                            "user_id": user_id,
+                        })
                 elif self.path == "/capabilities":
                     readiness, _, _, _, _, _ = _runtime_health()
                     self._json(_runtime_capabilities(readiness))
@@ -1339,20 +1350,31 @@ def make_handler(memory: object, cfg: dict) -> type:
                     logger.debug("client disconnected before error response could be sent")
 
         def do_POST(self):
+            seed_route = {"/seed/store": "/store", "/seed/add": "/add"}.get(self.path)
+            write_route = seed_route or self.path
             write_memory = memory
             if isinstance(memory, MemoryHolder):
                 try:
-                    write_memory = memory.get_for_write() if self.path in {"/store", "/add"} else memory.get()
+                    write_memory = memory.get_for_write() if write_route in {"/store", "/add"} else memory.get()
                 except Exception as exc:
                     logger.warning("memory store unavailable: %s", type(exc).__name__)
                     self._json({"error": "memory store unavailable"}, 503)
+                    return
+            if seed_route is not None:
+                budget = getattr(write_memory, "_fidelis_budget", None)
+                if not isinstance(budget, StoreBudget):
+                    self._json({"error": "seed destination is unavailable"}, 503)
+                    return
+                expected_destination = seed_destination(budget.owner, user_id)
+                if self.headers.get("Fidelis-Seed-Destination") != expected_destination:
+                    self._json({"error": "seed destination changed; rerun the import"}, 409)
                     return
             try:
                 data = self._read_body()
                 if data is None:
                     self._json({"error": "request body too large"}, 413)
                     return
-                if not data and self.path not in ("/add", "/store"):
+                if not data and write_route not in ("/add", "/store"):
                     self._json({"error": "invalid json"}, 400)
                     return
 
@@ -1615,7 +1637,7 @@ def make_handler(memory: object, cfg: dict) -> type:
                         **_dense_response_fields(memory, coverage),
                     })
 
-                elif self.path == "/store":
+                elif write_route == "/store":
                     # Verbatim write — agent decides content, no extraction LLM.
                     # Uses safe_add: queues locally if dependency (Ollama) is down.
                     text = data.get("text", "")
@@ -1682,7 +1704,7 @@ def make_handler(memory: object, cfg: dict) -> type:
                         response["id_ignored"] = True
                     self._json(response)
 
-                elif self.path == "/add":
+                elif write_route == "/add":
                     # Uses safe_add: queues locally if Ollama is unreachable.
                     text = data.get("text", "")
                     if not text:
