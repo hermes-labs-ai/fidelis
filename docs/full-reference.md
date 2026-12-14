@@ -176,13 +176,18 @@ start one server against that path and check known IDs and correction history
 with `fidelis get`, then run a representative recall. Keep the original store
 and backup until those checks pass. For a release rollback, use a pre-upgrade
 backup and verify the older environment against that restored copy. Keep the
-service configuration, queue, and seed checkpoint files with their original
-environment and save separate copies when preparing an upgrade.
+service configuration, queue, and seed checkpoints together with the corpus
+backup they describe. When rolling back to an earlier backup, restore the
+queue and checkpoints saved at the same point before restarting writers.
+Retain any post-upgrade writes and their checkpoints in a separate copy.
 
 Run the [synthetic upgrade and rollback proof](../scripts/verify_corpus_upgrade.py)
 with separate public 0.2.2 and 0.3.0rc2 environments and a local
 `nomic-embed-text` model. It checks exact IDs, source text, spans, and
 correction links across the upgrade and restored service.
+The [preview upgrade proof](../scripts/verify_preview_upgrade.py) seeds RC1
+with a correction before upgrading. It checks historical recall, the buried
+evidence offsets, and the earlier release's scores after rollback.
 
 ## Backfill existing embedding coverage
 
