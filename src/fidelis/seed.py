@@ -450,7 +450,7 @@ def seed(
         ):
             recovered = _curated_dead_letter(retry_queued, user_id, destination)
             if not recovered or use_add:
-                print("Expected one matching curated dead letter for this destination.", file=sys.stderr)
+                print("Expected one unapplied curated dead letter for this destination.", file=sys.stderr)
                 stats["errors"] += 1
                 return stats
             verbatim_fallback = False
@@ -491,7 +491,7 @@ def seed(
                 print(f"  [!] {path.name}: {exc}", file=sys.stderr)
                 stats["errors"] += 1
                 continue
-            if adopt_legacy and legacy_file:
+            if adopt_legacy and legacy_file and not retry_queued:
                 if verbatim_fallback:
                     chunk_state.update(f"{destination}:{_hash_text(chunk)}" for chunk in chunks)
                 state[file_key] = f"adopted:{file_hash}"

@@ -359,6 +359,7 @@ def test_pending_dedup_dead_sources_and_stable_verbatim_transfer(tmp_path, monke
 
 
 def test_curated_seed_can_read_managed_dead_letter(tmp_path):
+    from fidelis.budget import seed_destination
     from fidelis.seed import _curated_dead_letter
 
     memory = memory_for(tmp_path)
@@ -369,8 +370,11 @@ def test_curated_seed_can_read_managed_dead_letter(tmp_path):
     for _ in range(degrade.MAX_ATTEMPTS):
         replay = degrade.replay_queue(memory, "agent")
     assert replay["dead_lettered"] == 1
-    assert _curated_dead_letter(result["id"], "agent") == text
-    assert _curated_dead_letter(result["id"], "other") is None
+    owner = memory._fidelis_budget.owner
+    destination = seed_destination(owner, "agent")
+    assert _curated_dead_letter(result["id"], "agent", destination) == text
+    assert _curated_dead_letter(result["id"], "agent", seed_destination("0" * 64, "agent")) is None
+    assert _curated_dead_letter(result["id"], "other", seed_destination(owner, "other")) is None
 
 
 def test_corrupt_legacy_source_retains_its_slot_without_blocking_healthy_replay(tmp_path):

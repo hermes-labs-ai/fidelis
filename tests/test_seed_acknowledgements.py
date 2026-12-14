@@ -349,6 +349,8 @@ def test_retrying_one_url_scoped_receipt_requires_adoption(batch, capsys):
     old_scope = seed._hash_text(json.dumps([url, "agent"]))
     key = f"{old_scope}:{seed._hash_text('Second item')}"
     old_receipt = f"queued:{key}:legacy-receipt"
+    files = {f"{old_scope}:{file}": seed._file_hash(file)}
+    seed._write_checkpoint(seed._state_path(), files)
     seed._write_checkpoint(seed._chunk_state_path(), [key, old_receipt])
     assert seed.seed([file], url, retry_queued="legacy-receipt")["errors"] == 1
     assert not sent and "--adopt-legacy" in capsys.readouterr().err
@@ -357,6 +359,7 @@ def test_retrying_one_url_scoped_receipt_requires_adoption(batch, capsys):
     assert retry["facts_written"] == 1 and retry["errors"] == 0
     assert sent == ["Second item"]
     assert old_receipt not in seed._load_chunk_state()
+    assert seed._load_state() == files
 
 
 def test_restart_between_acknowledgements_keeps_the_confirmed_item(batch):
@@ -382,6 +385,8 @@ def test_url_scoped_curated_recovery_uses_exact_retained_fact(batch, monkeypatch
     old_file = f"{old_scope}:{file}"
     old_key = "curated:" + seed._hash_text(json.dumps([old_file, seed._file_hash(file), 2, fact]))
     old_receipt = f"queued:{old_key}:q1"
+    files = {old_file: seed._file_hash(file)}
+    seed._write_checkpoint(seed._state_path(), files)
     seed._write_checkpoint(seed._chunk_state_path(), [old_key, old_receipt])
     dead = file.parent / "queue" / "dead"
     dead.mkdir(parents=True)
@@ -395,4 +400,5 @@ def test_url_scoped_curated_recovery_uses_exact_retained_fact(batch, monkeypatch
     replies.append({"status": "stored", "id": "new-fact"})
     assert seed.seed([file], url, retry_queued="q1", adopt_legacy=True)["facts_written"] == 1
     assert old_receipt not in seed._load_chunk_state()
+    assert seed._load_state() == files
     assert sent == [fact]
