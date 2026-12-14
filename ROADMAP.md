@@ -1,62 +1,61 @@
 # Fidelis Memory roadmap
 
-## 0.1 line: maintain the supported local contract
+## Qualify 0.3.0 for stable release
 
-The 0.1 line receives compatible reliability, documentation, packaging, and
-client-integration fixes. Its contract stays local-first, single-machine, and
-pre-1.0.
+0.2.2 is the stable four-tool line. 0.3.0rc2 is the six-tool preview with
+time-aware records and complete-text passage retrieval.
 
-## 0.2.0: outcome gates
+- Install the built candidate from a fresh environment on supported macOS and
+  Ubuntu. Verify a no-credential first store and recall, then run the exact
+  release artifact through CLI and MCP with matched client and service versions.
+- Upgrade isolated stores from published 0.2.x and the earlier preview.
+  Check exact IDs, original text, source metadata, correction chains, queued
+  writes, and import checkpoints before and after. Resume an interrupted backfill.
+  Roll back to the retained package and pre-upgrade copy, then perform normal
+  reads. Preserve writes accepted after cutover in a separately verified copy.
+- Exercise long records with buried evidence, nearby distractors, historical
+  questions, and superseded decisions. Verify character offsets against the
+  canonical text across normal retrieval paths.
+- Keep release coordinates aligned across GitHub, PyPI, the MCP Registry,
+  native extensions, and public setup instructions. Verify a fresh install and
+  a real client invocation from the published artifacts.
 
-0.2.0 is not a bucket for accumulated work. It is eligible only when the
-release candidate makes at least one current non-fit materially usable and all
-applicable gates below are evidenced.
+## Make the local store operable
 
-### Outcome A — reach a verified first recall with less setup ambiguity
+- Enforce a store-wide admission bound across direct writes, bulk imports,
+  and replay. Prove concurrent admission, duplicate handling, actionable
+  rejection, and capacity accounting after restart. [Issue #60](https://github.com/hermes-labs-ai/fidelis/issues/60)
+- Inspect an entire namespace by stable ID, original text, metadata, and
+  correction state. Recover a verified backup into a new target and prove the
+  same evidence through normal reads. [Issue #66](https://github.com/hermes-labs-ai/fidelis/issues/66)
+- Preserve the [storage and retrieval invariants](docs/storage-and-retrieval.md).
+  Change the storage layout only when an observed operational problem and the
+  recovery evidence justify it.
 
-- A clean supported machine can progress from package install to a successful
-  recall using one canonical path.
-- `fidelis doctor` or an equivalent diagnostic identifies each missing local
-  prerequisite and names the corrective action without exposing memory data.
-- macOS and Ubuntu qualification runs are stored as reproducible receipts.
+## Improve the first integration
 
-### Outcome B — make the data boundary explicit and recoverable
+- Walk through an isolated first use from a developer's clean environment.
+  Use diagnostics to identify an unavailable service, model, port, data
+  location, or MCP registration. Test the supported fixes through the same
+  client entry points.
+- Qualify a Windows workflow if there is a reproducible installation and
+  service path, with store locking and offline recovery tests. Measure the
+  implementation and ongoing support cost against observed adoption needs.
+- Evaluate an alternative embedding provider on the same records, queries,
+  and resource budgets. Qualify a provider change only after exact evidence
+  survives the index transition and recall meets the frozen regression checks.
 
-- The legacy `~/.cogito/` path has a documented migration design to a Fidelis
-  namespace with backup, rollback, collision, and interrupted-run behavior.
-- No automatic migration ships until tests prove old data remains readable and
-  rollback restores the pre-migration state.
-- `user_id` remains documented as a namespace unless a real authentication
-  boundary is implemented and threat-modeled.
+## Measure retrieval and grounded answer quality
 
-### Outcome C — convert one important non-fit into a supported fit
-
-Choose and complete one, based on issue and adoption evidence:
-
-- qualify a Windows service/install path;
-- support an intentionally operated shared deployment with authentication and
-  namespace isolation; or
-- remove the local Ollama prerequisite through a clearly bounded alternative
-  that preserves the privacy model it claims.
-
-Selection is an evidence decision, not a promise that all three belong in
-0.2.0.
-
-### Outcome D — keep public truth synchronized
-
-- Version and install coordinates are tested across package, registry,
-  extension, citation, documentation, and release surfaces.
-- Release claims identify their evidence class and do not present roadmap work
-  as shipped.
-- Public install, registry, archive, and one client-start read-back are required
-  to close the release.
-
-## Deliberately not assigned to 0.2.0
-
-- a hosted Fidelis service;
-- enterprise compliance certification;
-- a stable 1.0 API promise; and
-- arbitrary feature count or marketing deadlines.
-
-Those require separate evidence and product decisions. Issues may explore them,
-but their existence does not expand the 0.2.0 contract.
+- Retain a runnable embedding-window probe and the Vault replay.
+  [Embedding probe #104](https://github.com/hermes-labs-ai/fidelis/pull/104) ·
+  [Vault replay #105](https://github.com/hermes-labs-ai/fidelis/pull/105)
+- Compare frozen candidate and baseline profiles on the same question sets.
+  Publish exact source and model identities, retrieval and answer denominators,
+  failure behavior, run time, and resource use. Preserve unfavorable results
+  and identify which conclusions depend on the exposed LongMemEval-S corpus.
+  [Runner #106](https://github.com/hermes-labs-ai/fidelis/pull/106) ·
+  [Adapter comparisons #107](https://github.com/hermes-labs-ai/fidelis/pull/107)
+- Run fixed-reader synthetic cases through real default MCP recall. Report
+  exact evidence support, corrections, historical answers, and justified
+  abstention per case, including misses. [Issue #61](https://github.com/hermes-labs-ai/fidelis/issues/61)

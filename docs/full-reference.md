@@ -118,6 +118,52 @@ status, sources, and correction links when present. Add `--raw` to either
 command to print the service JSON payload for scripting. An unavailable service,
 invalid request, or unknown record exits nonzero with an explicit error.
 
+## Inspect, back up, and recover a local corpus
+
+Use a build that lists `corpus` in `fidelis --help`. These commands run locally
+on macOS and Linux without an embedding model or server. First stop the server,
+importers, and any direct Chroma clients using the store. The current Fidelis
+service holds a lease that blocks the offline commands while it owns the store.
+
+Inspect the original text, IDs, stored metadata, and correction status for a
+collection and namespace. Pass the returned `next_cursor` as `--after` to
+continue browsing the same stopped store. A null cursor marks the final page.
+
+```bash
+fidelis corpus inspect --store "$store_dir" --collection cogito_memory \
+  --user-id agent --limit 50
+```
+
+Back up the complete native store, including its collections and temporal
+sidecar, to a new directory. Keep the printed SHA-256 separately from the
+backup so you can verify the copy later. The backup contains private memory
+text. Store it on trusted storage.
+
+```bash
+fidelis corpus backup --store "$store_dir" --output "$backup_dir"
+fidelis corpus restore --backup "$backup_dir" --output "$recovery_dir" \
+  --expect-sha256 "$saved_sha256"
+```
+
+Restore checks the manifest and every copied file. It stages the copy privately
+and publishes a complete `data` directory after verification. Both commands
+require a new output directory. If the process is interrupted before it
+publishes `data`, choose another new directory and retry.
+
+Use the returned `store` path with the original collection, namespace,
+compatible Fidelis environment, and embedding model. Before accepting writes,
+start one server against that path and check known IDs and correction history
+with `fidelis get`, then run a representative recall. Keep the original store
+and backup until those checks pass. For a release rollback, use a pre-upgrade
+backup and verify the older environment against that restored copy. Keep the
+service configuration, queue, and seed checkpoint files with their original
+environment and save separate copies when preparing an upgrade.
+
+Run the [synthetic upgrade and rollback proof](../scripts/verify_corpus_upgrade.py)
+with separate public 0.2.2 and 0.3.0rc2 environments and a local
+`nomic-embed-text` model. It checks exact IDs, source text, spans, and
+correction links across the upgrade and restored service.
+
 ## Backfill existing embedding coverage
 
 The command is available in builds that list `embedding-backfill` in

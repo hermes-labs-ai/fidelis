@@ -17,6 +17,7 @@ fidelis CLI
   fidelis seed   ~/memory/ ~/notes/  bulk-seed from markdown files
   fidelis health                     check server health
   fidelis capabilities               inspect deterministic runtime capabilities
+  fidelis corpus                     inspect, back up, or restore a stopped local store
   fidelis embedding-backfill         inspect or backfill an explicitly selected offline store
   fidelis relation-backfill-dry-run records.json
   fidelis server                     start the server (alias for fidelis-server)
@@ -389,6 +390,27 @@ def cmd_capabilities(args):
     print(json.dumps(_get("/capabilities"), indent=2, sort_keys=True))
 
 
+def cmd_corpus(args):
+    from fidelis.chroma_metadata import OfflineChromaError
+    from fidelis.corpus import CorpusError, backup_corpus, inspect_corpus, restore_corpus
+    from fidelis.store_lease import StoreBusyError
+
+    try:
+        if args.operation == "inspect":
+            report = inspect_corpus(
+                args.store, collection=args.collection, user_id=args.user_id,
+                after=args.after, limit=args.limit,
+            )
+        elif args.operation == "backup":
+            report = backup_corpus(args.store, args.output)
+        else:
+            report = restore_corpus(args.backup, args.output, expected_sha256=args.expect_sha256)
+    except (CorpusError, OfflineChromaError, StoreBusyError, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+    print(json.dumps(report, indent=2, ensure_ascii=True))
+
+
 def cmd_embedding_backfill(args):
     from fidelis.embedding_backfill import BackfillError, run_embedding_backfill
     from fidelis.store_lease import StoreBusyError
@@ -668,6 +690,28 @@ def main():
         help="Show deterministic build, feature, schema, and invocation state",
     )
     p_capabilities.set_defaults(func=cmd_capabilities)
+
+    p_corpus = sub.add_parser("corpus", help="Inspect or recover a stopped local store")
+    corpus = p_corpus.add_subparsers(dest="operation", required=True)
+
+    p_inspect = corpus.add_parser("inspect", help="Read exact records and correction status")
+    p_inspect.add_argument("--store", required=True)
+    p_inspect.add_argument("--collection", required=True)
+    p_inspect.add_argument("--user-id", required=True)
+    p_inspect.add_argument("--limit", type=int, default=50)
+    p_inspect.add_argument("--after", type=int, default=0, help="Previous page's next_cursor")
+    p_inspect.set_defaults(func=cmd_corpus)
+
+    p_backup = corpus.add_parser("backup", help="Verify a copy of the local corpus")
+    p_backup.add_argument("--store", required=True)
+    p_backup.add_argument("--output", required=True, help="New backup directory")
+    p_backup.set_defaults(func=cmd_corpus)
+
+    p_restore = corpus.add_parser("restore", help="Verify a backup into a fresh directory")
+    p_restore.add_argument("--backup", required=True)
+    p_restore.add_argument("--output", required=True, help="New recovery directory")
+    p_restore.add_argument("--expect-sha256", required=True, help="Digest printed by corpus backup")
+    p_restore.set_defaults(func=cmd_corpus)
 
     from fidelis.embedding_backfill import DEFAULT_BATCH_SIZE, MAX_BATCH_SIZE
 
