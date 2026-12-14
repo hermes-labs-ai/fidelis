@@ -11,6 +11,9 @@ jobs:
   runtime:
     runs-on: ubuntu-24.04
     timeout-minutes: 18
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -92,6 +95,8 @@ jobs:
           timeout 140 "$work/rc/bin/python" .github/fixtures/verify_mcp_ubuntu.py \
             "$work/legacy/bin/python" "$work/rc/bin/python" "http://$OLLAMA_HOST" "$work/proof" \
             | tee receipts/mcp.json
+          jq --exit-status '.schema == "fidelis-corpus-upgrade-v1"' receipts/upgrade.json
+          jq --exit-status '.schema == "fidelis-ubuntu-stdio-v1"' receipts/mcp.json
 
       - name: Retain fixture receipts
         if: always()
