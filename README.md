@@ -135,6 +135,13 @@ running. Keep the 0.3.0rc1 preview setup separate.
 }
 ```
 
+**If a copied setup fails:** Use the `uvx` arguments above exactly. Leave out
+`FIDELIS_PORT` for the default port (19420). A literal `<FIDELIS_PORT>` can
+let the client list all four tools but fail with `nonnumeric port` on the
+first call. For a custom port, set the same port number on the service and
+client. Restart the client and call `fidelis_health` to check the connection
+before searching.
+
 Restart the client and try: **“Use Fidelis to find my Atlas billing migration note. What must happen before we retry? Quote the relevant text.”**
 
 In 0.2.1, the client gets tools for recall, vector search, service health, and project orientation. The client decides when to call them. The [0.2.1 documentation](https://github.com/hermes-labs-ai/fidelis/blob/v0.2.1/README.md) covers other clients and uninstall commands.
