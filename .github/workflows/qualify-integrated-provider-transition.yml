@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          ref: d013077d8b7828968a048e19970a1b01c15601e4
+          ref: b14342f889951b27196440ae4b598fa919a6ff4a
           path: candidate-source
 
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
@@ -54,7 +54,7 @@ jobs:
         run: |
           work="$RUNNER_TEMP/fidelis-provider"
           git -C candidate-source rev-parse HEAD | tee receipts/candidate-commit.txt
-          test "$(cat receipts/candidate-commit.txt)" = d013077d8b7828968a048e19970a1b01c15601e4
+          test "$(cat receipts/candidate-commit.txt)" = b14342f889951b27196440ae4b598fa919a6ff4a
           git -C candidate-source diff --exit-code HEAD
           python -m venv "$work/candidate"
           wheel=fidelis_memory-0.3.0-py3-none-any.whl
@@ -63,7 +63,7 @@ jobs:
               --no-cache-dir --wheel-dir "$work/$folder" "$GITHUB_WORKSPACE/candidate-source"
             (cd "$work/$folder" && sha256sum "$wheel") > "receipts/SHA256SUMS.$folder"
           done
-          printf '%s  %s\n' 0250578d8561a5bc5becb3c1011da19164f4e974a66cdc02332f51c49477e1c6 "$wheel" \
+          printf '%s  %s\n' bf9c77a5091aa9be64084ae9630c84c0e0e968130814c02fe7122287b17981a2 "$wheel" \
             > receipts/SHA256SUMS.candidate-wheel
           (cd "$work/candidate-dist" && sha256sum --check "$GITHUB_WORKSPACE/receipts/SHA256SUMS.candidate-wheel")
           (cd "$work/candidate-repeat-dist" && sha256sum --check "$GITHUB_WORKSPACE/receipts/SHA256SUMS.candidate-wheel")
@@ -165,7 +165,7 @@ jobs:
             --ollama-port 18619 --ollama-pid "$model_pid" --model-dir "$work/model" \
             --work "$work" --receipts receipts | tee receipts/provider-transition.json
           jq -e '.schema == "fidelis-integrated-provider-transition-v1" and
-            .candidate_commit == "d013077d8b7828968a048e19970a1b01c15601e4" and
+            .candidate_commit == "b14342f889951b27196440ae4b598fa919a6ff4a" and
             .candidate_version == "0.3.0" and
             (.transitions | length == 2) and
             (.transitions | all(.fresh_top_five_order_restored == 8)) and

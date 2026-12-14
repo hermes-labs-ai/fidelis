@@ -25,7 +25,7 @@ from evaluate_embedding_provider import (
 )
 from verify_mcp_ubuntu import request, service
 
-CANDIDATE = "d013077d8b7828968a048e19970a1b01c15601e4"
+CANDIDATE = "b14342f889951b27196440ae4b598fa919a6ff4a"
 CANDIDATE_VERSION = "0.3.0"
 CANONICAL_MODEL = "_fidelis_embedding_model_digest"
 OBSERVER = Path(__file__).with_name("observe_provider_transition.py").resolve()
