@@ -9,6 +9,8 @@
   only in part. Keep deferred source IDs stable through replay and restart.
 - Add a [grounded-answer benchmark](bench/mcp_grounded/README.md) that runs
   default recall through MCP and grades exact citations, corrections, and abstention.
+- Add optional local Mem0 and Hindsight arms for the frozen LongMemEval-S
+  runner with reproducible runtime checks and partial retain diagnostics.
 
 ## 0.3.0rc2
 
