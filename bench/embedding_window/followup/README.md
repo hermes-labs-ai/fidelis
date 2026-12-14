@@ -30,6 +30,22 @@ The exclusive local replay ran from 06:37:34 to 06:37:44 UTC on December 13, 202
 - All 12 exact and paraphrased queries ranked the correct parent first and returned the complete fact in an exact span. For the diverse middle paraphrase, the distinct second span `[73618, 75646)` contains the full fact. The first span `[149139, 149680)` is a separate source passage.
 - Each repeated record used 10 embedding inputs and three strict model requests, with 3,170 to 3,174 reported tokens. The diverse records used 82 inputs and six strict requests each, with 32,766 to 32,769 tokens. Measured local write time was 183 to 204 ms for the repeated pair and 1.25 to 1.38 s for the diverse pair, with intact canonical text in all four round trips. The receipt also reports query time and inputs.
 
+## Released 0.3.0rc2 replay
+
+The [release receipt](rc2-receipt.json) binds the public `v0.3.0rc2` tag and [PyPI wheel](https://pypi.org/project/fidelis-memory/0.3.0rc2/#files) to the same 48 Python source modules. With the recorded local model and dependencies, all 18 acceptance checks passed. All 12 exact and paraphrased queries ranked the expected record first and returned exact source spans containing the fact. Both as-of routes ranked the older record first. The long parent ranked 26th in hybrid and missed the default top five for the crowded one-word query.
+
+To replay from a clean tree, fetch the release tag and extract its source in a fresh directory under your scratch parent. Use the pinned source digest from the release receipt. Install the dependency versions listed under `dependencies` in your dedicated benchmark environment when comparing with the recorded run.
+
+```sh
+git fetch origin tag v0.3.0rc2
+scratch_parent=/path/to/scratch
+candidate=$(mktemp -d "$scratch_parent/fidelis-rc2-source.XXXXXX")
+git archive v0.3.0rc2 src/fidelis | tar -x -C "$candidate"
+kit=bench/embedding_window/followup
+expected=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["source_manifest_sha256"])' "$kit/rc2-receipt.json")
+PYTHON=/path/to/venv/bin/python "$kit/run.sh" "$scratch_parent" "$candidate" "$expected"
+```
+
 ## Launcher provenance
 
 The measured run used the launcher and replay script recorded under `harness_sha256` in `receipt.json`. The current `run.sh` and `replay.py` have since gained the isolated bootstrap and Python-only source verification. `SHA256SUMS` identifies the current files. The measured candidate source, model, and fixture runner identities are recorded in the original receipt. The current bootstrap passed offline checks for import shadowing, symlinks, and exclusion of compiled and bytecode siblings, including a verified import from the sealed candidate projection. The timings describe the recorded measured run.
