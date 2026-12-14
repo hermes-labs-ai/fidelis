@@ -17,6 +17,7 @@ class Fidelis < Formula
   homepage "https://github.com/hermes-labs-ai/fidelis"
   url "https://github.com/hermes-labs-ai/fidelis/archive/refs/tags/v0.1.0.tar.gz"
   sha256 "e8e4df1918d5af4b0625bfaddd9d1e22f21d2bb621ff501ba80ac53c50c64a68"
+  # License of the pinned release. Current source uses Apache-2.0.
   license "MIT"
   version "0.1.0"
 

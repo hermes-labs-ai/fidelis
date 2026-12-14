@@ -4,6 +4,9 @@
 
 ## v0.2.1
 
+- Apply the current Apache-2.0 project license from #69 to this release.
+  Historical releases retain their original terms.
+
 - Add the `fidelis-memory` console alias so registry clients can launch
   `uvx fidelis-memory==0.2.1 mcp serve` without inserting a second executable.
   Existing `fidelis` commands and four-tool MCP behavior are unchanged.

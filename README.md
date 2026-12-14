@@ -8,7 +8,7 @@
 
 Stop re-explaining context to your agent. fidelis returns your original notes verbatim through a local-first service. Your agent already calls an LLM to think; it should not need another one just to remember. Designed for developers. The default zero-LLM retrieval path does not send memory content to an LLM. The documented `fidelis init` service configuration also disables mem0 and Chroma telemetry. That can reduce third-party data exposure, but deployments still own their security and compliance assessment.
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Status: pre-release](https://img.shields.io/badge/status-pre--release-orange)](#known-limitations-v021)
 [![CI](https://github.com/hermes-labs-ai/fidelis/actions/workflows/ci.yml/badge.svg)](https://github.com/hermes-labs-ai/fidelis/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/fidelis-memory)](https://pypi.org/project/fidelis-memory/)
@@ -469,7 +469,7 @@ Useful for solo builders today; relevant for teams that need memory to stay loca
 
 ## Fidelis Memory for teams
 
-fidelis is open-source under MIT and free for any use, including commercial. If your team has deployment requirements that the OSS path does not yet cover (centralized memory, multi-namespace isolation, custom authentication), write to **founders@hermes-labs.ai**.
+fidelis is open-source under Apache-2.0. If your team has deployment requirements that the OSS path does not yet cover (centralized memory, multi-namespace isolation, custom authentication), write to **founders@hermes-labs.ai**.
 
 ## For technical users
 
@@ -482,7 +482,7 @@ fidelis is open-source under MIT and free for any use, including commercial. If 
 
 ## License
 
-MIT. Built by Hermes Labs (Roli Bosch). Issues + PRs welcome.
+Apache-2.0. Built by Hermes Labs (Roli Bosch). Issues + PRs welcome.
 
 ---
 

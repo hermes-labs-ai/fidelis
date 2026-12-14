@@ -16,7 +16,7 @@ FROM python:3.12-slim
 LABEL org.opencontainers.image.title="fidelis"
 LABEL org.opencontainers.image.description="Agent memory with zero-LLM retrieval and a $0-incremental QA scaffold"
 LABEL org.opencontainers.image.source="https://github.com/hermes-labs-ai/fidelis"
-LABEL org.opencontainers.image.licenses="MIT"
+LABEL org.opencontainers.image.licenses="Apache-2.0"
 LABEL org.opencontainers.image.version="0.2.1"
 
 # System deps for chromadb + sqlite

@@ -6,6 +6,6 @@
   "author": { "name": "Hermes Labs", "email": "roli@hermes-labs.ai", "url": "https://github.com/hermes-labs-ai" },
   "homepage": "https://github.com/hermes-labs-ai/fidelis",
   "repository": "https://github.com/hermes-labs-ai/fidelis",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "keywords": ["memory", "agent-memory", "mcp", "retrieval", "rag", "local-first", "hermes-labs"]
 }

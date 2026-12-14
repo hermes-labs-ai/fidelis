@@ -98,7 +98,7 @@ CI exercises Python 3.10 through 3.14 on Linux and macOS. Direct
 `fidelis-server` launches default `MEM0_TELEMETRY` to `False`, matching the
 generated service configuration and preventing telemetry cleanup from delaying
 graceful process shutdown. Set `MEM0_TELEMETRY=True` explicitly to opt in.
-[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Made by Hermes Labs](https://img.shields.io/badge/made%20by-Hermes%20Labs-purple)](https://hermes-labs.ai)
 
 ---
@@ -919,4 +919,4 @@ branch coverage.
 
 ## License
 
-MIT
+Apache-2.0
