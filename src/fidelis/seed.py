@@ -29,6 +29,7 @@ import hashlib
 import json
 import os
 import re
+import socket
 import sys
 import time
 import urllib.error
@@ -302,6 +303,8 @@ def _record_hold(path: Path, index: int, use_add: bool, destination: str, result
     for name in ("attempted_ids", "unverified_ids"):
         values = result.get(name)
         receipt[name] = ids(values) if isinstance(values, list) else []
+    if result["status"] == "unknown":
+        receipt["unverified_ids"] = ids([*receipt["unverified_ids"], result.get("id")])
     return receipt
 
 
@@ -341,17 +344,33 @@ def _write(base_url: str, text: str, *, use_add: bool, destination: str) -> tupl
         with urllib.request.urlopen(req, timeout=120 if use_add else 30) as resp:
             result = json.load(resp)
     except urllib.error.HTTPError as exc:
+        result = None
         if exc.fp is not None:
             try:
                 with exc:
                     result = json.load(exc)
-            except (OSError, ValueError):
-                result = None
-            if isinstance(result, dict) and result.get("status") in ("partial", "unknown"):
-                raise _WriteHeld(result) from exc
+            except (OSError, HTTPException, ValueError):
+                pass
+        if isinstance(result, dict) and result.get("status") in ("partial", "unknown"):
+            raise _WriteHeld(result) from exc
+        refused = isinstance(result, dict) and (
+            result.get("status") == "rejected"
+            or (exc.code == 503 and result.get("error") in
+                ("memory store unavailable", "seed destination is unavailable"))
+        )
+        if (exc.code >= 500 or exc.code == 408) and not refused:
+            raise _WriteHeld({"status": "unknown", "reason": f"http_{exc.code}"}) from exc
         raise
+    except urllib.error.URLError as exc:
+        if isinstance(exc.reason, (ConnectionRefusedError, socket.gaierror)):
+            raise
+        raise _WriteHeld({"status": "unknown", "reason": type(exc.reason).__name__}) from exc
+    except ConnectionRefusedError:
+        raise
+    except (OSError, HTTPException, ValueError) as exc:
+        raise _WriteHeld({"status": "unknown", "reason": type(exc).__name__}) from exc
     if not isinstance(result, dict):
-        raise ValueError(f"/{route} returned an invalid acknowledgement")
+        raise _WriteHeld({"status": "unknown", "reason": "invalid_write_acknowledgement"})
     status = result.get("status")
     if status in ("partial", "unknown"):
         raise _WriteHeld(result)
@@ -373,7 +392,9 @@ def _write(base_url: str, text: str, *, use_add: bool, destination: str) -> tupl
             return status, [], None
     elif status in ("stored", "duplicate", "queued") and isinstance(record_id, str) and record_id.strip():
         return status, [text] if status == "stored" else [], record_id
-    raise ValueError(f"/{route} did not acknowledge the write")
+    if status == "rejected":
+        raise ValueError(f"/{route} rejected the write")
+    raise _WriteHeld({**result, "status": "unknown", "reason": "invalid_write_acknowledgement"})
 
 
 def _check_server(base_url: str) -> tuple[str, str]:

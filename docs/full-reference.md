@@ -40,7 +40,8 @@ The original dead letter remains in place. Never replay it again after success.
 
 A partial or unknown write exits 1 and records a hold in
 `~/.cogito/seeded_write_holds.json`. The command prints its receipt ID.
-The receipt identifies the destination, source and chunk and lists accepted,
+A timeout or broken reply after possible submission also creates an unknown
+hold. The receipt identifies the destination, source and chunk and lists accepted,
 attempted and unverified record IDs when the server supplied them. The source
 stays on hold for that destination, including on forced and legacy reruns.
 Inspect the exact receipt and look up its IDs with `fidelis get ID`. When
