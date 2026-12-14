@@ -38,11 +38,24 @@ letter from `$FIDELIS_QUEUE_DIR/dead` (default `~/.cogito/queue/dead`) without
 calling the model again. If the file is missing or mismatched, recovery fails.
 The original dead letter remains in place. Never replay it again after success.
 
+A partial or unknown write exits 1 and records a hold in
+`~/.cogito/seeded_write_holds.json`. The command prints its receipt ID.
+A timeout or broken reply after possible submission also creates an unknown
+hold. The receipt identifies the destination, source and chunk and lists accepted,
+attempted and unverified record IDs when the server supplied them. The source
+stays on hold for that destination, including on forced and legacy reruns.
+Inspect the exact receipt and look up its IDs with `fidelis get ID`. When
+the server returned no IDs, inspect the store and queue for the affected chunk.
+Reconcile any missing facts individually before running
+`fidelis seed --resolve-write RECEIPT_ID` against the same destination.
+Resolution lets later imports continue and preserves the skip for the original
+submitted input.
+
 Live imports require a matching Fidelis server that reports its persistent store
 identity, collection and configured namespace. Checkpoints follow that
 destination when the port changes or the same store is restored. A new store on
 the old port has its own checkpoints. When restoring an earlier snapshot, use the
-queue and checkpoint files saved at that snapshot.
+queue, checkpoints and write holds saved at that snapshot.
 
 Older acknowledgements can be unscoped or tied to the server URL. Verify the
 destination, original notes, mode and queue. Use `--adopt-legacy` only after
@@ -164,13 +177,18 @@ start one server against that path and check known IDs and correction history
 with `fidelis get`, then run a representative recall. Keep the original store
 and backup until those checks pass. For a release rollback, use a pre-upgrade
 backup and verify the older environment against that restored copy. Keep the
-service configuration, queue, and seed checkpoint files with their original
-environment and save separate copies when preparing an upgrade.
+service configuration, queue, and seed checkpoints together with the corpus
+backup they describe. When rolling back to an earlier backup, restore the
+queue and checkpoints saved at the same point before restarting writers.
+Retain any post-upgrade writes and their checkpoints in a separate copy.
 
 Run the [synthetic upgrade and rollback proof](../scripts/verify_corpus_upgrade.py)
 with separate public 0.2.2 and 0.3.0rc2 environments and a local
 `nomic-embed-text` model. It checks exact IDs, source text, spans, and
 correction links across the upgrade and restored service.
+The [preview upgrade proof](../scripts/verify_preview_upgrade.py) seeds RC1
+with a correction before upgrading. It checks historical recall, the buried
+evidence offsets, and the earlier release's scores after rollback.
 
 ## Backfill existing embedding coverage
 
@@ -180,11 +198,13 @@ an isolated Python 3.10 or newer environment with `python -m pip install .`.
 The offline command uses the macOS and Linux store lease. Use matching builds
 of the service and MCP client when upgrading.
 
-New verbatim writes use strict embedding windows. Existing records may have a
-vector derived from a prefix of the original text. The offline backfill checks
-the old vectors against the configured embedding model and writes any needed
-passage vectors into a model-revision-specific Chroma collection. It preserves
-canonical text, IDs, vectors, metadata, and recorded and validity times.
+New verbatim writes use strict embedding windows and record the embedding
+model digest alongside their canonical vector. Recall ranks canonical vectors
+attributed to the active digest. After upgrading or changing models, run the
+offline backfill to generate active-revision passage vectors for existing
+records, including short records with older or unknown vector provenance.
+The backfill preserves canonical text, IDs, vectors, metadata, and recorded
+and validity times.
 
 Stop the Fidelis service, queue writers, and any direct Chroma clients using the
 target before inspecting or applying. Back up the stopped store directory
@@ -244,9 +264,9 @@ Changes confined to another namespace can preserve this proof. A scoped
 change or an unavailable check returns live coverage to `legacy_unverified`.
 Stop the service and rerun the same apply command to refresh a receipt.
 When the selected scope still matches, applying can refresh the receipt
-without re-embedding any record. The original vector's model identity is
-generally unknown. Matching a newly computed strict vector verifies that it
-can serve the current embedding revision.
+without re-embedding any record. Receipts issued before model attribution
+are refreshed by a new scan. Records remain available by ID and eligible for
+verified lexical search while their active-revision passage vectors are rebuilt.
 
 If the configured model's vector dimensions differ from the existing canonical
 collection, backfilled passage hits can still be retrieved and records still
@@ -507,7 +527,7 @@ historical backfill for the active snapshot.
 | `rerank` | `ok`, `partial`, `failed`, or `not_run`. |
 | `failed_probes` | Number of candidate probes that failed. |
 | `historical_index` | `legacy_unverified` without a current scope receipt, `partial` for an incomplete scan, or `complete_proven_at_backfill`. See the [offline backfill procedure](#backfill-existing-embedding-coverage). |
-| `canonical_embedding` | `available` or `incompatible`. An incompatible legacy vector index can still supply canonical records by ID while partial retrieval uses eligible passage vectors and scoped lexical postings. |
+| `canonical_embedding` | `available` when scoped canonical vectors match the active digest, `unverified` when some vectors have a different or unknown digest, or `incompatible` when canonical dimensions differ. Verified active-revision passages and scoped lexical postings can still retrieve the corresponding records. |
 | `passage_search` | `available`, `unavailable`, or `not_run`. If the passage index is unavailable, available canonical and lexical hits remain eligible and query coverage is partial. |
 | `sparse_search` | `ok`, `incomplete`, `budget_exhausted`, `failed`, or `not_run` for exact lexical candidate search. `incomplete` records a write or cleanup gap. A gap, failure or budget limit makes query coverage partial. |
 

@@ -611,6 +611,8 @@ class GuardedStore:
                     persisted[rid] = actual
                     self._accept_insert(rid, actual)
                     continue
+                if isinstance(self.inner, PassageVectorStore):
+                    payload = self.inner.prepare_insert(vector, payload)
                 new.append((rid, vector, payload))
             credit = 1 if self.verbatim and new else 0
             growth = len(new) - credit
@@ -643,22 +645,18 @@ class GuardedStore:
     def update(self, vector_id, vector=None, payload=None, **kwargs):
         from mem0.vector_stores.chroma import ChromaDB
 
-        from fidelis.embedding_windows import WindowVector
         from fidelis.passage_index import PassageVectorStore
 
         with self._mutation(vector_id, "UPDATE", payload):
             before, original = _snapshot(self.inner, vector_id)
             if before is None:
                 raise BudgetUnavailable("update target is absent")
+            if isinstance(self.inner, PassageVectorStore):
+                vector, payload = self.inner.prepare_update(original, vector, payload)
             expected = dict(payload) if payload is not None else original
             if isinstance(self.inner, (ChromaDB, PassageVectorStore)):
                 # Chroma merges metadata and interprets nulls as removals.
                 expected = {key: value for key, value in {**original, **expected}.items() if value is not None}
-            if (isinstance(self.inner, PassageVectorStore) and not isinstance(vector, WindowVector)
-                    and isinstance(expected.get("data"), str)
-                    and (expected["data"] != original.get("data")
-                         or expected.get("user_id") != original.get("user_id"))):
-                vector = self.inner.passage_index.windows.embed(expected["data"])
             after = {"payload": _hash(expected),
                      "vector": _vector_hash(vector) if vector is not None else before["vector"]}
             attempt = self._attempt(vector_id, "UPDATE", expected, before=before, after=after)

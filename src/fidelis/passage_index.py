@@ -13,7 +13,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
-from fidelis.embedding_windows import OllamaWindows, WindowVector, configured_windows
+from fidelis.embedding_windows import EmbeddingModelChanged, OllamaWindows, WindowVector, configured_windows
 from fidelis.passage_lexical import LexicalPassages, LexicalSearchLimit
 from fidelis.relation_envelope import LEGACY_PAYLOAD_FIELD, PAYLOAD_FIELD, _SOURCE_FIELDS
 
@@ -22,6 +22,7 @@ _MAX_CANDIDATES = 2048
 _MAX_QUERY_HITS = 16_384
 _QUERY_BATCH = 16
 _EXACT_SCAN_LIMIT = 256
+_CANONICAL_MODEL = "_fidelis_embedding_model_digest"
 
 
 def _text_digest(text: str) -> str:
@@ -63,6 +64,7 @@ class DenseSearch:
     limited: bool = False
     canonical_incompatible: bool = False
     passage_unavailable: bool = False
+    canonical_unverified: bool = False
 
 
 class RecordIDConflict(ValueError):
@@ -106,6 +108,8 @@ class DenseCoverage:
         )
         if coverage == "complete" and (
             rerank in {"failed", "partial"} or statuses["canonical_embedding_incompatible"]
+            or (statuses["canonical_embedding_unverified"]
+                and self.historical_index != "complete_proven_at_backfill")
             or statuses["passage_unavailable"]
             or statuses["sparse_budget_exhausted"] or statuses["sparse_failed"]
             or statuses["sparse_incomplete"]
@@ -125,7 +129,8 @@ class DenseCoverage:
                 "available" if statuses["passage_available"] else "not_run"
             ),
             "canonical_embedding": (
-                "incompatible" if statuses["canonical_embedding_incompatible"] else "available"
+                "incompatible" if statuses["canonical_embedding_incompatible"] else
+                "unverified" if statuses["canonical_embedding_unverified"] else "available"
             ),
             "sparse_search": next(
                 (status for status in ("failed", "incomplete", "budget_exhausted", "ok")
@@ -361,11 +366,13 @@ class PassageIndex:
             if not metadata or metadata[0].get("data") != text:
                 return 0
             old_vector = rows["embeddings"][0]
-            # A matching short canonical vector needs no duplicated storage.
+            attributed = metadata[0].get(_CANONICAL_MODEL) == self.windows.model_digest
+            # Re-embedding cannot prove the origin of a preexisting vector,
+            # even if its values agree. Keep its verified sibling instead.
             different_vector = len(old_vector) != len(windows[0].vector) or any(
                 abs(float(a) - b) > 1e-5 for a, b in zip(old_vector, windows[0].vector)
             )
-            if existing is None and (materialize_short or len(windows) > 1 or different_vector):
+            if existing is None and (not attributed or materialize_short or len(windows) > 1 or different_vector):
                 # Long records commonly have an older, differently split
                 # head even in the same space. Once reindexed, the strict
                 # passage positions become the authority for that ranking.
@@ -373,11 +380,21 @@ class PassageIndex:
             self._stage_lexical(record_id, payload, windows, required=True)
         return len(windows)
 
+    def _canonical_scope(self, user_id: str) -> dict:
+        return {"$and": [{"user_id": user_id}, {_CANONICAL_MODEL: self.windows.model_digest}]}
+
+    def _canonical_unverified(self, collection, user_id: str) -> bool:
+        scope = {
+            "$and": [{"user_id": user_id}, {_CANONICAL_MODEL: {"$ne": self.windows.model_digest}}],
+        }
+        return bool(collection.get(where=scope, limit=1, include=[])["ids"])
+
     def _query(self, collection, vectors, user_id: str, fetch: int, *, passages: bool):
+        where = {"user_id": user_id} if passages else self._canonical_scope(user_id)
         for start in range(0, len(vectors), _QUERY_BATCH):
             yield collection.query(
                 query_embeddings=vectors[start:start + _QUERY_BATCH],
-                where={"user_id": user_id}, n_results=fetch,
+                where=where, n_results=fetch,
                 include=["distances", "metadatas"] if passages else ["distances"],
             )
 
@@ -396,7 +413,7 @@ class PassageIndex:
     def _exact_canonical(self, vectors, user_id):
         """Recover an underfilled ANN result only when the namespace fits."""
         collection = self.vector_store.collection
-        scope = {"user_id": user_id}
+        scope = self._canonical_scope(user_id)
         ids = collection.get(where=scope, limit=_EXACT_SCAN_LIMIT + 1, include=[])["ids"]
         if len(ids) > _EXACT_SCAN_LIMIT:
             return None
@@ -505,7 +522,7 @@ class PassageIndex:
         shadows: dict[str, bool] = {}
         incompatible = False
         canonical = self.vector_store.collection
-        canonical_count = None
+        canonical_unverified = self._canonical_unverified(canonical, user_id)
         canonical_scope_checked = False
         exact_direct = None
         exact = None
@@ -538,9 +555,7 @@ class PassageIndex:
                             if len(ids) >= fetch:
                                 frontier = min(frontier, distances[-1])
                             else:
-                                if canonical_count is None:
-                                    canonical_count = canonical.count()
-                                direct_underfilled |= len(ids) < min(fetch, canonical_count)
+                                direct_underfilled = True
                             for record_id, distance in zip(ids, distances):
                                 direct[record_id] = min(distance, direct.get(record_id, distance))
                 except Exception as exc:
@@ -681,7 +696,8 @@ class PassageIndex:
                 source = "lexical"
             hits.append(PassageHit(record_id, score, cache[record_id], matched, source))
         return DenseSearch(
-            hits, approximate_underfill or not (enough or exhausted), incompatible, passage_unavailable,
+            hits, approximate_underfill or not (enough or exhausted),
+            incompatible, passage_unavailable, canonical_unverified,
         )
 
 
@@ -705,6 +721,43 @@ class PassageVectorStore:
                 return None
             raise
 
+    def _verified_vector(self, vector) -> bool:
+        return (isinstance(vector, WindowVector)
+                and vector.model_digest == self.passage_index.windows.model_digest)
+
+    def prepare_insert(self, vector, payload):
+        payload = dict(payload)
+        payload.pop(_CANONICAL_MODEL, None)
+        if isinstance(vector, WindowVector):
+            if not self._verified_vector(vector):
+                raise EmbeddingModelChanged("embedding provenance differs from the active model")
+            payload[_CANONICAL_MODEL] = vector.model_digest
+        return payload
+
+    def prepare_update(self, original, vector, payload):
+        updated = {**original, **(payload or {})}
+        changed = any(updated.get(key) != original.get(key) for key in ("user_id", "data"))
+        if changed and not isinstance(vector, WindowVector) and isinstance(updated.get("data"), str):
+            vector = self.passage_index.windows.embed(updated["data"])
+        if payload is not None or vector is not None:
+            payload = self.prepare_insert(vector, payload or {})
+            if vector is not None and _CANONICAL_MODEL not in payload:
+                # Chroma metadata updates merge with the previous values.
+                payload[_CANONICAL_MODEL] = ""
+        return vector, payload
+
+    def search(self, query, vectors, top_k=5, filters=None):
+        # Mem0 also searches before inferred writes. Apply the same guard so
+        # a foreign vector cannot propose mutations against unrelated records.
+        if isinstance(vectors, WindowVector):
+            vectors = [vectors]
+        if not isinstance(vectors, (list, tuple)) or not vectors or not all(
+            self._verified_vector(vector) for vector in vectors
+        ):
+            raise EmbeddingModelChanged("query embedding provenance differs from the active model")
+        filters = {**(filters or {}), _CANONICAL_MODEL: self.passage_index.windows.model_digest}
+        return self._store.search(query=query, vectors=vectors, top_k=top_k, filters=filters)
+
     def insert(self, vectors, payloads=None, ids=None):
         with self._lock:
             if payloads is None or ids is None or not ids:
@@ -714,6 +767,7 @@ class PassageVectorStore:
             for record_id, payload in zip(ids, payloads):
                 if record_id in persisted and not same_record_payload(persisted[record_id], payload):
                     raise RecordIDConflict("memory id is already used by different evidence")
+            payloads = [self.prepare_insert(vector, payload) for vector, payload in zip(vectors, payloads)]
             new = [
                 (record_id, payload, list(vector) if isinstance(vector, WindowVector) else vector)
                 for record_id, payload, vector in zip(ids, payloads, vectors)
@@ -767,13 +821,11 @@ class PassageVectorStore:
         with self._lock:
             old = self.get(vector_id)
             original = getattr(old, "payload", None) or {}
+            vector, payload = self.prepare_update(original, vector, payload)
             updated = {**original, **(payload or {})}
             same_owner = updated.get("user_id") == original.get("user_id")
             changed = not same_owner or updated.get("data") != original.get("data")
             retain = None
-            if changed:
-                if not isinstance(vector, WindowVector) and isinstance(updated.get("data"), str):
-                    vector = self.passage_index.windows.embed(updated["data"])
             pending = {}
             try:
                 if isinstance(vector, WindowVector):
@@ -888,7 +940,9 @@ def dense_search(
     try:
         vector = memory.embedding_model.embed(query, memory_action="search")
         index = passage_index(memory)
-        if index is not None and isinstance(vector, WindowVector):
+        if index is not None:
+            if not isinstance(vector, WindowVector) or vector.model_digest != index.windows.model_digest:
+                raise EmbeddingModelChanged("query embedding provenance differs from the active model")
             result = index.search(
                 [window.vector for window in vector.windows], user_id, top_k, accept, query=query,
             )
@@ -903,6 +957,8 @@ def dense_search(
     note_dense_status("candidate_budget_exhausted" if result.limited else "ok")
     if result.canonical_incompatible:
         note_dense_status("canonical_embedding_incompatible")
+    elif result.canonical_unverified:
+        note_dense_status("canonical_embedding_unverified")
     return result
 
 

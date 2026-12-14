@@ -255,7 +255,7 @@ def test_chroma_top_40_excludes_future_ephemeral_and_foreign_parents(
     monkeypatch.setenv("ANONYMIZED_TELEMETRY", "False")
     from mem0.vector_stores.chroma import ChromaDB
 
-    from fidelis.passage_index import configure_passage_index
+    from fidelis.passage_index import _CANONICAL_MODEL, configure_passage_index
     from fidelis.server import request_visibility
 
     user = "field-notes"
@@ -268,12 +268,15 @@ def test_chroma_top_40_excludes_future_ephemeral_and_foreign_parents(
         calls.append(len(input))
         return {
             "embeddings": [
-                [1.0, 0.0] if "reservoir" in text or "echo" in text else [0.0, 1.0]
+                [0.0, 1.0] if text.startswith("durable record") else [1.0, 0.0]
                 for text in input
             ],
         }
 
-    windows = OllamaWindows(SimpleNamespace(embed=embed), "fixture", model_revision="fixture")
+    client = SimpleNamespace(
+        embed=embed, list=lambda: {"models": [{"model": "fixture", "digest": "fixture"}]},
+    )
+    windows = OllamaWindows(client, "fixture")
     embedder = SimpleNamespace(fidelis_windows=windows, embed=windows.embed)
     store = ChromaDB(collection_name="hybrid-test", path=str(tmp_path / "store"))
     memory = SimpleNamespace(embedding_model=embedder, vector_store=store)
@@ -291,8 +294,8 @@ def test_chroma_top_40_excludes_future_ephemeral_and_foreign_parents(
         (f"eligible-{i}", payload(f"durable record {i}", early))
         for i in range(65 + extra_eligible)
     ]
-    store.insert(
-        vectors=[[1.0, 0.0]] * len(rejected) + [[0.0, 1.0]] * len(eligible),
+    memory.vector_store.insert(
+        vectors=windows.embed_batch([metadata["data"] for _, metadata in rejected + eligible]),
         payloads=[metadata for _, metadata in rejected + eligible],
         ids=[record_id for record_id, _ in rejected + eligible],
     )
@@ -310,7 +313,7 @@ def test_chroma_top_40_excludes_future_ephemeral_and_foreign_parents(
 
         def read_canonical(**kwargs):
             if "embeddings" in (kwargs.get("include") or []):
-                assert kwargs["where"] == {"user_id": user}
+                assert kwargs["where"] == {"$and": [{"user_id": user}, {_CANONICAL_MODEL: "fixture"}]}
                 vector_reads.append(len(kwargs["ids"]))
             return read(**kwargs)
 

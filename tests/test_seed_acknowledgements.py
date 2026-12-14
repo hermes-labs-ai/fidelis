@@ -4,7 +4,8 @@ import hashlib
 import io
 import json
 import sys
-from urllib.error import HTTPError
+from http.client import RemoteDisconnected
+from urllib.error import HTTPError, URLError
 
 import pytest
 
@@ -30,7 +31,7 @@ def batch(tmp_path, monkeypatch):
         reply = replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
-        return io.BytesIO(json.dumps(reply).encode())
+        return io.BytesIO(reply if isinstance(reply, bytes) else json.dumps(reply).encode())
 
     monkeypatch.setattr(seed.urllib.request, "urlopen", respond)
     return file, replies, sent
@@ -42,7 +43,7 @@ def test_retry_only_unconfirmed_items(batch, monkeypatch, mode):
     if mode == "curated":
         monkeypatch.setattr(seed, "_resolve_curation_endpoint", lambda cfg: ("test", "", "local"))
         monkeypatch.setattr(seed, "_curate", lambda text, *args: [text])
-    replies.extend([{"status": "queued", "id": "pending"}, TimeoutError()])
+    replies.extend([{"status": "queued", "id": "pending"}, URLError(ConnectionRefusedError())])
     args = {"sources": [file], "base_url": "http://127.0.0.1:1", "use_add": mode == "add"}
     first = seed.seed(**args)
     assert first["facts_written"] == 0
@@ -54,10 +55,9 @@ def test_retry_only_unconfirmed_items(batch, monkeypatch, mode):
     assert sent == ["First item", "Second item", "Second item"]
 
 
-@pytest.mark.parametrize("bad", [{"id": "x"}, {"status": "queued"}, {"status": "rejected"}, {}])
-def test_unconfirmed_reply_is_retryable_and_duplicate_is_not_new(batch, bad):
+def test_known_rejection_is_retryable_and_duplicate_is_not_new(batch):
     file, replies, sent = batch
-    replies.extend([{"status": "duplicate", "id": "old"}, bad])
+    replies.extend([{"status": "duplicate", "id": "old"}, {"status": "rejected"}])
     stats = seed.seed([file], "http://127.0.0.1:1")
     assert stats["facts_written"] == 0 and stats["duplicates"] == stats["errors"] == 1
     replies.append({"status": "stored", "id": "new"})
@@ -161,7 +161,7 @@ def test_recover_one_confirmed_dead_letter_without_resending_other_records(batch
     assert seed.seed([file], url)["queued"] == 2
     assert seed.seed([file], url, force=True)["facts_written"] == 0
     assert seed.seed([file], url, retry_queued="other")["errors"] == 1
-    replies.extend([TimeoutError(), {"status": "stored", "id": "restored"}])
+    replies.extend([URLError(ConnectionRefusedError()), {"status": "stored", "id": "restored"}])
     assert seed.seed([file], url, retry_queued="q2")["errors"] == 1
     assert seed.seed([file], url, retry_queued="q2")["facts_written"] == 1
     assert seed.seed([file], url, retry_queued="q2")["errors"] == 1
@@ -402,3 +402,132 @@ def test_url_scoped_curated_recovery_uses_exact_retained_fact(batch, monkeypatch
     assert old_receipt not in seed._load_chunk_state()
     assert seed._load_state() == files
     assert sent == [fact]
+
+
+def test_partial_extraction_holds_force_and_legacy_until_targeted_resolution(batch, monkeypatch, capsys):
+    file, replies, sent = batch
+    url = "http://127.0.0.1:1"
+    old_scope = seed._hash_text(json.dumps([url, "agent"]))
+    replies.append({
+        "status": "partial", "accepted_count": 1, "reason": "budget_exceeded",
+        "actions": [{"id": "accepted-1", "event": "ADD", "memory": "extracted fact"}],
+        "attempted_ids": ["accepted-1", "attempted-2"],
+    })
+    first = seed.seed([file], url, use_add=True)
+    assert first["errors"] == 1 and first["facts_written"] == 0
+    hold_id, = seed._load_write_holds()
+    hold = seed._load_write_holds()[hold_id]
+    assert hold["accepted_ids"] == ["accepted-1"]
+    assert hold["accepted_actions"] == [{"id": "accepted-1", "event": "ADD"}]
+    assert hold["attempted_ids"] == ["accepted-1", "attempted-2"]
+    assert hold["accepted_count"] == 1 and not hold["resolved"]
+    assert hold_id in capsys.readouterr().err
+    old_key = f"{old_scope}:{file}"
+    seed._write_checkpoint(seed._state_path(), {old_key: "adopted:" + seed._file_hash(file)})
+    for options in ({}, {"force": True}, {"adopt_legacy": True}, {"resend_legacy": True}):
+        held = seed.seed([file], url, use_add=True, **options)
+        assert held["errors"] == 1 and held["files_skipped"] == 0
+    assert sent == ["First item"]
+    assert seed.seed([], url + "2", resolve_write=hold_id)["errors"] == 1
+    monkeypatch.setenv("FIDELIS_PORT", "1")
+    monkeypatch.setattr(sys, "argv", ["fidelis", "seed", "--resolve-write", hold_id])
+    cli.main()
+    assert seed._load_write_holds()[hold_id]["resolved"]
+    assert sent == ["First item"]
+    replies.append({"status": "stored", "count": 1, "memories": ["Second item"]})
+    assert seed.seed([file], url, use_add=True, force=True, resend_legacy=True)["facts_written"] == 1
+    assert seed.seed([file], url, use_add=True, force=True)["errors"] == 0
+    assert sent == ["First item", "Second item"]
+
+
+@pytest.mark.parametrize("attempted", [[], ["maybe-written"]])
+def test_unknown_http_write_holds_exact_input_without_assuming_ids(batch, monkeypatch, capsys, attempted):
+    file, replies, sent = batch
+    url = "http://127.0.0.1:1"
+    reply = {"status": "unknown", "reason": "write_outcome_unknown", "attempted_ids": attempted}
+    replies.append(HTTPError(url, 503, "unknown", {}, io.BytesIO(json.dumps(reply).encode())))
+    first = seed.seed([file], url)
+    assert first["errors"] == 1 and first["facts_written"] == 0
+    hold_id, = seed._load_write_holds()
+    receipt = seed._load_write_holds()[hold_id]
+    assert receipt["status"] == "unknown" and receipt["attempted_ids"] == attempted
+    assert receipt["accepted_ids"] == [] and receipt["accepted_count"] is None
+    assert hold_id in capsys.readouterr().err
+    file.write_text("Changed mtime and content, but the fixture still returns the same chunk")
+    assert seed.seed([file], url, force=True)["errors"] == 1
+    moved = file.with_name("another.md")
+    moved.write_text("Another source with the same submitted item.")
+    monkeypatch.setattr(seed, "_chunks_from_file", lambda _: ["First item"])
+    assert seed.seed([moved], url, force=True)["errors"] == 1
+    assert sent == ["First item"]
+    replies.append({"status": "stored", "id": "other-store"})
+    assert seed.seed([file], url + "2", force=True)["facts_written"] == 1
+    assert sent == ["First item", "First item"]
+
+
+def test_known_http_rejection_can_be_retried(batch):
+    file, replies, sent = batch
+    url = "http://127.0.0.1:1"
+    reply = {"status": "rejected", "reason": "budget_unavailable"}
+    replies.extend([
+        HTTPError(url, 503, "unavailable", {}, io.BytesIO(json.dumps(reply).encode())),
+        {"status": "duplicate", "id": "existed"},
+    ])
+    first = seed.seed([file], url)
+    assert first["errors"] == first["duplicates"] == 1
+    assert not seed._write_holds_path().exists()
+    replies.append({"status": "stored", "id": "first"})
+    assert seed.seed([file], url)["facts_written"] == 1
+    assert sent == ["First item", "Second item", "First item"]
+
+
+def test_hold_survives_interrupted_batch_checkpoint(batch, monkeypatch):
+    file, replies, sent = batch
+    url = "http://127.0.0.1:1"
+    replies.append({"status": "partial", "accepted_count": 1, "actions": [{"id": "accepted-1", "event": "UPDATE"}]})
+    original = seed._write_checkpoint
+
+    def interrupted(path, records, **kwargs):
+        if path == seed._chunk_state_path():
+            raise OSError("simulated interruption")
+        original(path, records, **kwargs)
+
+    with monkeypatch.context() as after_response:
+        after_response.setattr(seed, "_write_checkpoint", interrupted)
+        with pytest.raises(OSError, match="simulated interruption"):
+            seed.seed([file], url, use_add=True)
+    assert not seed._state_path().exists()
+    assert seed._load_write_holds()
+    assert seed.seed([file], url, use_add=True, force=True)["errors"] == 1
+    assert sent == ["First item"]
+
+
+@pytest.mark.parametrize(("reply", "reason", "reported_ids"), [
+    (TimeoutError(), "TimeoutError", []),
+    (RemoteDisconnected(), "RemoteDisconnected", []),
+    (b'{"status":', "JSONDecodeError", []),
+    ({"id": "maybe-written"}, "invalid_write_acknowledgement", ["maybe-written"]),
+    (HTTPError("http://127.0.0.1:1", 503, "unavailable", {}, io.BytesIO(b"bad reply")), "http_503", []),
+])
+def test_uncertain_transport_and_malformed_reply_are_held(batch, reply, reason, reported_ids):
+    file, replies, sent = batch
+    url = "http://127.0.0.1:1"
+    replies.append(reply)
+    assert seed.seed([file], url, use_add=True)["errors"] == 1
+    hold, = seed._load_write_holds().values()
+    assert hold["status"] == "unknown" and hold["reason"] == reason
+    assert hold["accepted_ids"] == [] and hold["unverified_ids"] == reported_ids
+    assert seed.seed([file], url, use_add=True, force=True)["errors"] == 1
+    assert sent == ["First item"]
+
+
+def test_legacy_unknown_reason_is_held_even_when_labelled_rejected(batch):
+    file, replies, sent = batch
+    url = "http://127.0.0.1:1"
+    legacy = b'{"status":"rejected","reason":"write_outcome_unknown"}'
+    replies.append(HTTPError(url, 503, "unavailable", {}, io.BytesIO(legacy)))
+    assert seed.seed([file], url, use_add=True)["errors"] == 1
+    hold, = seed._load_write_holds().values()
+    assert hold["status"] == "unknown" and hold["reason"] == "write_outcome_unknown"
+    assert seed.seed([file], url, use_add=True, force=True)["errors"] == 1
+    assert sent == ["First item"]

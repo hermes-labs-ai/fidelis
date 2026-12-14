@@ -674,6 +674,8 @@ def _select_cogito_evidence(
             outcome["failed_probes"]
             or outcome["rerank"] in {"failed", "partial"}
             or outcome["canonical_embedding"] == "incompatible"
+            or (outcome["canonical_embedding"] == "unverified"
+                and outcome["historical_index"] != "complete_proven_at_backfill")
             or outcome["passage_search"] == "unavailable"
             or outcome["sparse_search"] in {"failed", "incomplete"}
         ):
