@@ -280,6 +280,11 @@ _STORE_METADATA_SCHEMA = {
     "properties": {
         "relation_declarations_v2": {
             "type": "array",
+            "description": (
+                "Links to other records declared by the caller or source. "
+                "Quote support_text exactly from the new memory. "
+                "These links do not verify the claims."
+            ),
             "maxItems": 16,
             "items": {
                 "type": "object",
@@ -399,17 +404,13 @@ def _build_tools_v2() -> list[dict]:
         {
             "name": "fidelis_recall",
             "description": (
-                "Search stored memories for `query`. Call before "
-                "answering questions about prior work, decisions, or past "
-                'conversations. Default mode="fast" (vector search, '
-                '~0.1s); use mode="thorough" only when a fast result '
-                "looks wrong or stakes are high (~3s, hybrid search). "
-                "By default current facts list first; historical mode keeps "
-                "relevance order. Non-current hits and unavailable temporal "
-                "indexes are marked. Every hit shows its id and recorded "
-                "date. Fix a stale hit with fidelis_correct; see its "
-                "history with fidelis_get. Do not use this to store a "
-                "new fact -- use fidelis_store instead."
+                "Search prior work, decisions or conversations by topic. "
+                "Start with fast vector search. Use thorough hybrid search "
+                "to check doubtful or high-stakes results. Current facts "
+                "come first unless historical=true. Check status and "
+                "temporal warnings. Use fidelis_get for full text and "
+                "history by id. Do not use for writes. Use fidelis_correct "
+                "for corrections or fidelis_store for a new fact."
             ),
             "inputSchema": {
                 "type": "object",
@@ -515,14 +516,11 @@ def _build_tools_v2() -> list[dict]:
         {
             "name": "fidelis_get",
             "description": (
-                "Fetch exactly one memory by id, verbatim, with its "
-                "correction chain in both directions: what it replaced "
-                "(oldest last) and what replaced it (newest last). Use "
-                'this to resolve a "SUPERSEDED by <id>" marker from '
-                "fidelis_recall, or to confirm an id before passing it to "
-                "fidelis_correct. An unknown id is an error. Do not use "
-                "this to find a memory by topic -- use fidelis_recall "
-                "instead."
+                "Fetch one memory by id. Returns its verbatim text and "
+                "correction chain in both directions (predecessors oldest "
+                "last, successors newest last). Check a superseded record "
+                "or confirm the target before making a correction. "
+                "Unknown ids return an error. Do not use for topic search."
             ),
             "inputSchema": {
                 "type": "object",
@@ -1436,6 +1434,15 @@ def _v2_hit_line(memory: dict, index: int, *, max_bytes: int | None = None) -> s
     return prefix + note + shown
 
 
+def _read_limit(value: object, maximum: int) -> int | _ToolError:
+    """Validate before retrieval. JSON Schema integers include integral floats."""
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= maximum:
+        return _ToolError(f"error: limit must be an integer from 1 to {maximum}")
+    return value
+
+
 def _tool_fidelis_recall(arguments: dict) -> str:
     """fidelis_recall (PACKET F3): default mode="fast" hits POST /query
     without a generative LLM; mode="thorough" hits POST /recall_hybrid, zero_llm tier.
@@ -1443,10 +1450,9 @@ def _tool_fidelis_recall(arguments: dict) -> str:
     query = arguments.get("query", "")
     if not isinstance(query, str) or not query.strip():
         return _ToolError("error: query is required")
-    try:
-        limit = max(1, min(int(arguments.get("limit", 5)), 20))
-    except (TypeError, ValueError):
-        return _ToolError("error: limit must be an integer")
+    limit = _read_limit(arguments.get("limit", 5), 20)
+    if isinstance(limit, _ToolError):
+        return limit
     mode = arguments.get("mode", "fast")
     if mode not in ("fast", "thorough"):
         return _ToolError(f"error: mode must be 'fast' or 'thorough', got {mode!r}")
@@ -1667,10 +1673,9 @@ def _tool_fidelis_get(arguments: dict) -> str:
 def _tool_fidelis_recent(arguments: dict) -> str:
     """fidelis_recent (PACKET F3, NEW): newest records by recorded_at, or
     corrections only, via F2b."""
-    try:
-        limit = max(1, min(int(arguments.get("limit", 10)), 50))
-    except (TypeError, ValueError):
-        return _ToolError("error: limit must be an integer")
+    limit = _read_limit(arguments.get("limit", 10), 50)
+    if isinstance(limit, _ToolError):
+        return limit
     kind = arguments.get("kind", "all")
     if kind not in ("all", "corrections"):
         return _ToolError(f"error: kind must be 'all' or 'corrections', got {kind!r}")
