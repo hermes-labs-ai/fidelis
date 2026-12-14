@@ -66,7 +66,7 @@ EOF_LAYERS
 ```
 
 The benchmark verifies the local runtime's reported model digests before and
-after the replay. Its Fidelity server, MCP bridge, queue and store use a
+after the replay. Its Fidelis server, MCP bridge, queue and store use a
 separate temporary directory for every run. The receipt path must be new.
 
 ```sh
