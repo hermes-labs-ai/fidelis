@@ -2,7 +2,7 @@
   "mcpServers": {
     "fidelis": {
       "command": "uvx",
-      "args": ["--from", "fidelis-memory==0.3.0rc2", "fidelis", "mcp", "serve"],
+      "args": ["--from", "fidelis-memory==0.3.0", "fidelis", "mcp", "serve"],
       "env": {}
     }
   }

@@ -387,7 +387,24 @@ class PassageIndex:
         scope = {
             "$and": [{"user_id": user_id}, {_CANONICAL_MODEL: {"$ne": self.windows.model_digest}}],
         }
-        return bool(collection.get(where=scope, limit=1, include=[])["ids"])
+        if collection.get(where=scope, limit=1, include=[])["ids"]:
+            return True
+
+        import chromadb
+
+        if not chromadb.__version__.startswith("0."):
+            return False
+        # Older Chroma can omit missing metadata from inequality filters.
+        # Prove attribution for a bounded scope using the ranking filter.
+        scoped = collection.get(
+            where={"user_id": user_id}, limit=_EXACT_SCAN_LIMIT + 1, include=[],
+        )["ids"]
+        if len(scoped) > _EXACT_SCAN_LIMIT:
+            return True
+        if not scoped:
+            return False
+        verified = collection.get(ids=scoped, where=self._canonical_scope(user_id), include=[])["ids"]
+        return len(verified) != len(scoped)
 
     def _query(self, collection, vectors, user_id: str, fetch: int, *, passages: bool):
         where = {"user_id": user_id} if passages else self._canonical_scope(user_id)
@@ -755,7 +772,24 @@ class PassageVectorStore:
             self._verified_vector(vector) for vector in vectors
         ):
             raise EmbeddingModelChanged("query embedding provenance differs from the active model")
-        filters = {**(filters or {}), _CANONICAL_MODEL: self.passage_index.windows.model_digest}
+        filters = filters or {}
+        user_id = filters.get("user_id")
+        if user_id and user_id != "*" and all(
+            key in {"user_id", "agent_id", "run_id"} and isinstance(value, str)
+            for key, value in filters.items()
+        ):
+            from mem0.vector_stores.chroma import OutputData
+
+            def accept(payload):
+                return all(value == "*" or payload.get(key) == value for key, value in filters.items())
+
+            windows = [window.vector for vector in vectors for window in vector.windows]
+            matches = self.passage_index.search(windows, user_id, top_k, accept)
+            return [OutputData(id=hit.id, score=hit.score, payload=hit.payload) for hit in matches.hits]
+
+        # Preserve Mem0's handling of filters outside the service's namespace
+        # contract while enforcing verified provenance for canonical ranking.
+        filters = {**filters, _CANONICAL_MODEL: self.passage_index.windows.model_digest}
         return self._store.search(query=query, vectors=vectors, top_k=top_k, filters=filters)
 
     def insert(self, vectors, payloads=None, ids=None):

@@ -204,7 +204,7 @@ def _pre_write(
 def _find_duplicate(memory, user_id: str, fields: Mapping[str, str],
                     metadata: Mapping[str, object] | None, record_id: str | None = None,
                     text: str | None = None) -> str | None:
-    """Existing record id holding byte-identical text, or None.
+    """Existing record id holding byte-identical text and any declared source.
 
     The sidecar is a cache, so a hit only counts when the store still holds
     the same current text for this user. Native updates can leave old hash
@@ -235,6 +235,7 @@ def _find_duplicate(memory, user_id: str, fields: Mapping[str, str],
     # Reasserted dates or correction links give identical text new meaning.
     if any(key in declared for key in TEMPORAL_FIELDS):
         return None
+    source = fields.get("source")
     try:
         # Only a record that is still CURRENT makes a new write redundant.
         # If every copy of this text has since been superseded, storing it
@@ -243,8 +244,6 @@ def _find_duplicate(memory, user_id: str, fields: Mapping[str, str],
     except Exception:  # An index fault cannot prove a duplicate.
         return None
     for existing in candidates:
-        if record_id is not None and existing != record_id:
-            continue
         try:
             if _temporal_index.is_superseded(existing):
                 continue
@@ -252,7 +251,8 @@ def _find_duplicate(memory, user_id: str, fields: Mapping[str, str],
             payload = dict(getattr(row, "payload", None) or {})
             data = payload.get("data")
             if (isinstance(data, str) and payload.get("user_id") == user_id
-                    and content_sha256(data) == fields["content_sha256"]):
+                    and content_sha256(data) == fields["content_sha256"]
+                    and (source is None or payload.get("source") == source)):
                 return existing
         except Exception:  # A stale cache hit cannot prove a duplicate.
             continue

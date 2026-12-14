@@ -18,8 +18,8 @@ from fidelis import embedding_backfill
 from fidelis.chroma_offline import offline_settings
 from fidelis.cli import main
 from fidelis.embedding_backfill import BackfillError, run_embedding_backfill
-from fidelis.embedding_windows import OllamaWindows
-from fidelis.passage_index import PassageIndex, dense_coverage, lexical_gap_collection_name
+from fidelis.embedding_windows import OllamaWindows, Window, WindowVector
+from fidelis.passage_index import PassageIndex, PassageVectorStore, dense_coverage, lexical_gap_collection_name
 from fidelis.passage_lexical import LexicalPassages
 from fidelis.store_lease import StoreBusyError, store_lease
 
@@ -39,12 +39,7 @@ def _client(store):
     try:
         yield client
     finally:
-        close = getattr(client, "close", None)
-        if close is not None:
-            close()
-        else:
-            client._system.stop()
-            client._identifier_to_system.pop(client._identifier, None)
+        embedding_backfill._close_persistent_client(client)
 
 
 def _insert(collection, record_id, text, *, vector=(1.0, 0.0), user=USER):
@@ -141,7 +136,7 @@ def _canonical_rows(path):
         collection = client.get_collection(COLLECTION, embedding_function=None)
         rows = collection.get(include=["metadatas", "documents", "embeddings"])
         return {
-            key: (metadata, doc, vector.tolist())
+            key: (metadata, doc, list(vector))
             for key, metadata, doc, vector in zip(
                 rows["ids"], rows["metadatas"], rows["documents"], rows["embeddings"],
             )
@@ -282,6 +277,13 @@ def test_untagged_short_vector_requires_active_passage_and_refreshes_old_receipt
         assert chosen.score_source == "dense"
         assert chosen.matched_spans[0]["text"] == chosen.payload["data"]
         assert result.canonical_unverified
+        windows = WindowVector([Window(0, 5, query_vector[0])], DIGEST)
+        adapter = PassageVectorStore(index.vector_store, index)
+        inferred_context = adapter.search("query", windows, top_k=10, filters={"user_id": USER})
+        historical_hit = next(hit for hit in inferred_context if hit.id == "third")
+        assert historical_hit.payload == chosen.payload
+        assert historical_hit.score == chosen.score
+        assert adapter.search("query", windows, filters={"user_id": USER, "run_id": "other"}) == []
         assert embedding_backfill.historical_embedding_coverage(
             store, index, USER,
         ) == "complete_proven_at_backfill"

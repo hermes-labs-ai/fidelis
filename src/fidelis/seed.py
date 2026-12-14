@@ -263,6 +263,7 @@ def _load_write_holds() -> dict:
         not isinstance(hold, dict)
         or not isinstance(hold.get("destination"), str)
         or not isinstance(hold.get("source"), str)
+        or not isinstance(hold.get("submitted_text"), str)
         or hold.get("status") not in ("partial", "unknown")
         or type(hold.get("resolved")) is not bool
         for hold in holds.values()
@@ -277,7 +278,9 @@ def _write_hold_id(destination: str, use_add: bool, text: str) -> str:
     return hashlib.sha256(source.encode()).hexdigest()[:32]
 
 
-def _record_hold(path: Path, index: int, use_add: bool, destination: str, result: dict) -> dict:
+def _record_hold(
+    path: Path, index: int, text: str, use_add: bool, destination: str, result: dict,
+) -> dict:
     def ids(values):
         return list(dict.fromkeys(value for value in values if isinstance(value, str) and value.strip()))
 
@@ -293,6 +296,7 @@ def _record_hold(path: Path, index: int, use_add: bool, destination: str, result
         "source": str(path),
         "chunk": index,
         "route": "add" if use_add else "store",
+        "submitted_text": text,
         "status": result["status"],
         "reason": result.get("reason") if isinstance(result.get("reason"), str) else None,
         "accepted_count": count if type(count) is int and count >= 0 else None,
@@ -735,7 +739,7 @@ def seed(
                             base_url, item, use_add=use_add, destination=destination,
                         )
                     except _WriteHeld as exc:
-                        hold = _record_hold(path, i, use_add, destination, exc.response)
+                        hold = _record_hold(path, i, item, use_add, destination, exc.response)
                         if retry_queued:
                             hold["queued_receipt"] = retry_queued
                         holds[hold_id] = hold

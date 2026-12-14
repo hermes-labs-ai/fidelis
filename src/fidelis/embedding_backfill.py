@@ -186,6 +186,20 @@ def _save_progress(path: Path, checkpoint: _Checkpoint) -> None:
         os.close(directory)
 
 
+def _close_persistent_client(client) -> None:
+    close = getattr(client, "close", None)
+    if close is not None:
+        close()
+        return
+    # Chroma 0.5 lacks Client.close() and used two spellings for its
+    # registry. Stop only this persistent system.
+    client._system.stop()
+    systems = getattr(client, "_identifier_to_system", None)
+    if systems is None:
+        systems = client._identifer_to_system
+    systems.pop(client._identifier, None)
+
+
 @contextmanager
 def _open_passages(
     store: Path, collection: str, collection_id: str, model: str, digest: str, ollama_url: str,
@@ -214,14 +228,7 @@ def _open_passages(
             raise BackfillError("the canonical collection changed before apply")
         yield PassageIndex(SimpleNamespace(client=client, collection=canonical), windows), canonical
     finally:
-        close = getattr(client, "close", None)
-        if close is not None:
-            close()
-        else:
-            # Chroma 0.5 lacks Client.close(). Remove just this stopped
-            # persistent system, leaving unrelated in-process clients alone.
-            client._system.stop()
-            client._identifier_to_system.pop(client._identifier, None)
+        _close_persistent_client(client)
 
 
 def _apply_page(index, canonical, user_id: str, rows, progress: _Progress, report: dict) -> None:
