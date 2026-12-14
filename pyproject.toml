@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fidelis-memory"
-version = "0.3.0rc1"
+version = "0.3.0rc2"
 description = "Fidelis Memory: faithful agent memory with zero-LLM retrieval by default. By Hermes Labs."
 readme = "README.md"
 license = "Apache-2.0"
@@ -34,6 +34,7 @@ classifiers = [
 dependencies = [
   "mem0ai>=2.0.0,<3.0",
   "chromadb>=0.5.0",
+  "filelock>=3.13",
   # mem0's ollama embedder lazy-imports `ollama`. Without it on PYTHONPATH,
   # mem0 hits an interactive input() prompt at boot, which crashes a
   # non-tty server context (launchd / systemd / MCP) with EOFError. Bundling
@@ -48,6 +49,7 @@ dev = ["pytest", "pytest-asyncio", "httpx", "ruff==0.15.22", "build>=1.2", "anth
 
 [project.scripts]
 fidelis = "fidelis.cli:main"
+fidelis-memory = "fidelis.cli:main"
 fidelis-server = "fidelis.server:main"
 fidelis-mcp = "fidelis.mcp_server:main"
 fidelis-lpci-server = "fidelis.scaffold_server:main"

@@ -1,6 +1,6 @@
 {
   "name": "fidelis",
-  "version": "0.3.0rc1",
+  "version": "0.3.0rc2",
   "description": "Local agent memory with verbatim records, correction history, and time-aware recall. Provides fidelis_recall, fidelis_store, fidelis_correct, fidelis_get, fidelis_recent, and fidelis_health.",
   "contextFileName": "GEMINI.md",
   "mcpServers": {
@@ -8,7 +8,7 @@
       "command": "uvx",
       "args": [
         "--from",
-        "fidelis-memory==0.3.0rc1",
+        "fidelis-memory==0.3.0rc2",
         "fidelis",
         "mcp",
         "serve"

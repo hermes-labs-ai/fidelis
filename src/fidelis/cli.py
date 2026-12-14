@@ -17,10 +17,11 @@ fidelis CLI
   fidelis seed   ~/memory/ ~/notes/  bulk-seed from markdown files
   fidelis health                     check server health
   fidelis capabilities               inspect deterministic runtime capabilities
+  fidelis embedding-backfill         inspect or backfill an explicitly selected offline store
   fidelis relation-backfill-dry-run records.json
   fidelis server                     start the server (alias for fidelis-server)
 
-All commands talk to the HTTP server. After `fidelis init` the service runs
+Memory commands use the HTTP server. After `fidelis init` the service runs
 under your OS service manager (launchd on macOS, systemd on Linux).
 """
 
@@ -388,6 +389,33 @@ def cmd_capabilities(args):
     print(json.dumps(_get("/capabilities"), indent=2, sort_keys=True))
 
 
+def cmd_embedding_backfill(args):
+    from fidelis.embedding_backfill import BackfillError, run_embedding_backfill
+    from fidelis.store_lease import StoreBusyError
+
+    try:
+        report = run_embedding_backfill(
+            args.store,
+            collection=args.collection,
+            user_id=args.user_id,
+            model=args.model,
+            model_digest=args.model_digest,
+            batch_size=args.batch_size,
+            apply=args.apply,
+            expected_collection_id=args.expect_collection_id,
+            ollama_url=args.ollama_url,
+        )
+    except (BackfillError, StoreBusyError, ValueError, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+    except Exception as exc:
+        print(f"Error: backfill backend unavailable ({type(exc).__name__})", file=sys.stderr)
+        raise SystemExit(1) from exc
+    print(json.dumps(report, indent=2, sort_keys=True))
+    if report["failure"]:
+        raise SystemExit(1)
+
+
 def cmd_relation_backfill_dry_run(args):
     from pathlib import Path
 
@@ -437,8 +465,8 @@ def cmd_seed(args):
 
     from fidelis.config import load
     sources = [Path(s) for s in args.sources]
-    cfg = load()
-    seed(
+    cfg = {} if args.dry_run else load()
+    stats = seed(
         sources=sources,
         base_url=_base_url(),
         cfg=cfg,
@@ -448,7 +476,14 @@ def cmd_seed(args):
         verbose=args.verbose,
         delay_ms=args.delay,
         use_add=args.add,
+        resend_legacy=args.resend_legacy,
+        adopt_legacy=args.adopt_legacy,
+        retry_queued=args.retry_queued,
     )
+    if stats["errors"]:
+        raise SystemExit(1)
+    if stats["queued"]:
+        raise SystemExit(2)
 
 
 def cmd_snapshot(args):
@@ -634,6 +669,28 @@ def main():
     )
     p_capabilities.set_defaults(func=cmd_capabilities)
 
+    from fidelis.embedding_backfill import DEFAULT_BATCH_SIZE, MAX_BATCH_SIZE
+
+    p_embeddings = sub.add_parser(
+        "embedding-backfill", help="Inspect or backfill one batch in an explicit offline store",
+    )
+    p_embeddings.add_argument("--store", required=True, help="Path to the existing Chroma store")
+    p_embeddings.add_argument("--collection", required=True, help="Canonical Chroma collection")
+    p_embeddings.add_argument("--user-id", required=True, help="Fidelis storage namespace")
+    p_embeddings.add_argument("--model", required=True, help="Configured Ollama embedding model")
+    p_embeddings.add_argument("--model-digest", required=True, help="Full Ollama SHA-256 model digest")
+    p_embeddings.add_argument(
+        "--batch-size", type=int, default=DEFAULT_BATCH_SIZE, metavar=f"1..{MAX_BATCH_SIZE}",
+    )
+    p_embeddings.add_argument(
+        "--ollama-url", default="http://127.0.0.1:11434", help="Local Ollama embedding endpoint",
+    )
+    p_embeddings.add_argument("--apply", action="store_true", help="Commit one batch")
+    p_embeddings.add_argument(
+        "--expect-collection-id", help="Collection ID returned by inspection (required with --apply)",
+    )
+    p_embeddings.set_defaults(func=cmd_embedding_backfill)
+
     p_backfill = sub.add_parser(
         "relation-backfill-dry-run",
         help=(
@@ -648,8 +705,15 @@ def main():
     p_seed = sub.add_parser("seed", help="Bulk-seed store from markdown/text files")
     p_seed.add_argument("sources", nargs="+", help="Dirs or files to seed from")
     p_seed.add_argument("--glob", default="*.md", help="File pattern (default: *.md)")
-    p_seed.add_argument("--dry-run", action="store_true", help="Show what would be sent, don't write")
-    p_seed.add_argument("--force", action="store_true", help="Re-seed even unchanged files")
+    p_seed.add_argument("--dry-run", action="store_true", help="Preview local chunk counts and sizes offline, without curation or writes")
+    p_seed.add_argument("--force", action="store_true", help="Rescan unchanged files, skipping acknowledged items")
+    recovery = p_seed.add_mutually_exclusive_group()
+    recovery.add_argument("--adopt-legacy", action="store_true",
+                          help="Trust older acknowledgements for this verified destination")
+    recovery.add_argument("--resend-legacy", action="store_true",
+                        help="Allow resending notes whose old checkpoints lack a server URL")
+    recovery.add_argument("--retry-queued", metavar="ID",
+                        help="Resubmit one receipt only after confirming replay failed")
     p_seed.add_argument("--verbose", "-v", action="store_true")
     p_seed.add_argument("--delay", type=int, default=0, help="ms between /store calls (default: 0)")
     p_seed.add_argument("--add", action="store_true", help="Use /add (mem0 extraction) instead of agent-curated /store")
