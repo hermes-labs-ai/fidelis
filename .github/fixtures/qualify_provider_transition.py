@@ -61,6 +61,10 @@ def snapshot(python, store, target, ids, model):
     return hashlib.sha256(raw).hexdigest()
 
 
+def save(path, data):
+    path.write_text(json.dumps(data, indent=2) + "\n")
+
+
 def events(path):
     return [json.loads(line) for line in path.read_text().splitlines()]
 
@@ -115,7 +119,7 @@ def prove_candidates(path, ids, digest, *, phase):
 
 def check_coverage(result, model, history=None, aggregate=None):
     for row in result["queries"]:
-        coverage = row["coverage"]
+        coverage = row["coverage"]["retrieval_coverage"]
         assert coverage["canonical_embedding"] == model, coverage
         if history is not None:
             assert coverage["historical_index"] == history, coverage
@@ -165,16 +169,19 @@ def switched(root, receipts, candidate, label, store, ids, model, onnx_port, dig
                  launch_args=[OBSERVER, "serve", journal]) as (port, env):
         check_exact_get(port, ids)
         prior = order_and_spans(port, ids, rounds=1)
+    save(receipts / f"{label}-before-queries.json", prior)
     before = prove_candidates(journal, ids, digest, phase="before")
     check_coverage(prior, "unverified", "legacy_unverified", "partial")
     prior_snapshot = snapshot(candidate, working, receipts / f"{label}-canonical-before.json", ids, model)
     backfill = apply_backfill(candidate, home, env, working, onnx_port, digest)
+    save(receipts / f"{label}-offline-backfill.json", backfill)
     offline_snapshot = snapshot(candidate, working, receipts / f"{label}-canonical-offline.json", ids, model)
     journal = receipts / f"{label}-after-trace.jsonl"
     with service(candidate, root / f"{label}-after", local_url(onnx_port), RC, store_path=working,
                  launch_args=[OBSERVER, "serve", journal]) as (port, _):
         check_exact_get(port, ids)
         later = order_and_spans(port, ids, rounds=1)
+    save(receipts / f"{label}-after-queries.json", later)
     after = prove_candidates(journal, ids, digest, phase="after")
     check_coverage(later, "unverified", "complete_proven_at_backfill", "complete")
     later_snapshot = snapshot(candidate, working, receipts / f"{label}-canonical-after.json", ids, model)
@@ -214,6 +221,7 @@ def qualify(root, args):
                      launch_args=[OBSERVER, "serve", trace]) as (port, _):
             ids = seed(port)
             fresh = order_and_spans(port, ids, rounds=1)
+        save(args.receipts / "fresh-queries.json", fresh)
         check_coverage(fresh, "available")
         observed = prove_candidates(trace, ids, digest, phase="fresh")
         fresh_hash = snapshot(args.candidate, home / "store",
