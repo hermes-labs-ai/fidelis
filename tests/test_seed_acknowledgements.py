@@ -531,3 +531,25 @@ def test_legacy_unknown_reason_is_held_even_when_labelled_rejected(batch):
     assert hold["status"] == "unknown" and hold["reason"] == "write_outcome_unknown"
     assert seed.seed([file], url, use_add=True, force=True)["errors"] == 1
     assert sent == ["First item"]
+
+
+def test_curated_hold_retains_exact_submitted_text_after_source_edit(batch, monkeypatch, capsys):
+    file, replies, sent = batch
+    url = "http://127.0.0.1:1"
+    first = "The first curated fact was accepted."
+    pending = "The second curated fact has a reserved label [Q7]."
+    later = "The third curated fact was never attempted."
+    cfg = {"filter_endpoint": "http://127.0.0.1:9", "filter_token": "synthetic"}
+    monkeypatch.setattr(seed, "_curate", lambda *args: [first, pending, later])
+    replies.extend([{"status": "stored", "id": "first-fact"}, TimeoutError()])
+    result = seed.seed([file], url, cfg=cfg)
+    assert result["errors"] == result["facts_written"] == 1
+    file.write_text("The original source text has since been replaced.")
+    hold, = seed._load_write_holds().values()
+    assert hold["accepted_ids"] == hold["attempted_ids"] == []
+    assert hold["submitted_text"] == pending
+    assert sent == [first, pending]
+    captured = capsys.readouterr()
+    assert pending not in captured.out + captured.err
+    assert seed.seed([file], url, cfg=cfg, force=True)["errors"] == 1
+    assert sent == [first, pending]

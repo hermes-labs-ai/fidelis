@@ -1,6 +1,6 @@
 # Fidelis Dockerfile — runs the fidelis MCP stdio server by default.
-# Build: docker build -t fidelis:0.3.0rc2 .
-# Run:   docker run -i fidelis:0.3.0rc2
+# Build: docker build -t fidelis:0.3.0 .
+# Run:   docker run -i fidelis:0.3.0
 #
 # Default entrypoint: the MCP stdio server (`fidelis mcp serve`). Registry
 # inspectors (e.g. Glama) build this image and speak MCP `initialize` /
@@ -9,7 +9,7 @@
 # To run the HTTP memory server instead (needs a reachable Ollama for
 # embeddings — see docker-compose.yml or point OLLAMA_URL at your host):
 #   docker run -p 127.0.0.1:19420:19420 -v fidelis-data:/data \
-#     -e FIDELIS_ENTRYPOINT=http fidelis:0.3.0rc2
+#     -e FIDELIS_ENTRYPOINT=http fidelis:0.3.0
 
 FROM python:3.12.16-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
@@ -17,7 +17,7 @@ LABEL org.opencontainers.image.title="fidelis"
 LABEL org.opencontainers.image.description="Local memory with verbatim records and correction history"
 LABEL org.opencontainers.image.source="https://github.com/hermes-labs-ai/fidelis"
 LABEL org.opencontainers.image.licenses="Apache-2.0"
-LABEL org.opencontainers.image.version="0.3.0rc2"
+LABEL org.opencontainers.image.version="0.3.0"
 
 # System deps for chromadb + sqlite
 RUN apt-get update \

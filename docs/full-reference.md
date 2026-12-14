@@ -1,9 +1,14 @@
-# Fidelis Memory 0.3.0rc2 reference
+# Fidelis Memory 0.3.0 reference
 
 ## Install and run
 
+Choose a new virtual environment path for a fresh installation. For an
+existing store, follow the [upgrade procedure](releases/0.3.0.md#upgrade-and-rollback).
+
 ```bash
-python3 -m pip install "fidelis-memory==0.3.0rc2"
+python3 -m venv .venv-fidelis-0.3.0
+source .venv-fidelis-0.3.0/bin/activate
+python3 -m pip install "fidelis-memory==0.3.0"
 ollama pull nomic-embed-text
 fidelis init
 fidelis mcp install --client codex
@@ -16,7 +21,7 @@ legacy `COGITO_PORT`. The MCP stdio command is `fidelis mcp serve` (or
 
 ## Seed acknowledgements
 
-In 0.3.0rc2, `fidelis seed ./notes --dry-run` lists local file names, chunk
+In 0.3.0, `fidelis seed ./notes --dry-run` lists local file names, chunk
 counts and character counts. It skips network calls, curation, checkpoint
 checks and writes. Counts include previously imported chunks.
 
@@ -24,7 +29,7 @@ Stable 0.2.2 also previews locally. It shows filenames and chunk counts,
 skipping unchanged files unless you pass `--force`. It leaves the checkpoint
 untouched. In 0.2.1, a dry run could send notes to a configured curator.
 
-In the preview, run one import with `fidelis seed ./notes`. Exit 1 means a failure or ambiguous
+Run an import with `fidelis seed ./notes`. Exit 1 means a failure or ambiguous
 legacy checkpoint. Exit 2 means this run queued writes without other failures.
 Queued records belong to the server replay queue. Check `/stats` for pending
 and dead-letter counts. An unchanged rerun can skip those submissions, so an
@@ -41,11 +46,12 @@ The original dead letter remains in place. Never replay it again after success.
 A partial or unknown write exits 1 and records a hold in
 `~/.cogito/seeded_write_holds.json`. The command prints its receipt ID.
 A timeout or broken reply after possible submission also creates an unknown
-hold. The receipt identifies the destination, source and chunk and lists accepted,
-attempted and unverified record IDs when the server supplied them. The source
+hold. The private local receipt records the exact submitted text, destination,
+source and chunk. It lists accepted, attempted and unverified record IDs when
+the server supplied them. The source
 stays on hold for that destination, including on forced and legacy reruns.
 Inspect the exact receipt and look up its IDs with `fidelis get ID`. When
-the server returned no IDs, inspect the store and queue for the affected chunk.
+the server returned no IDs, use the retained text to inspect the store and queue.
 Reconcile any missing facts individually before running
 `fidelis seed --resolve-write RECEIPT_ID` against the same destination.
 Resolution lets later imports continue and preserves the skip for the original
@@ -183,8 +189,8 @@ queue and checkpoints saved at the same point before restarting writers.
 Retain any post-upgrade writes and their checkpoints in a separate copy.
 
 Run the [synthetic upgrade and rollback proof](../scripts/verify_corpus_upgrade.py)
-with separate public 0.2.2 and 0.3.0rc2 environments and a local
-`nomic-embed-text` model. It checks exact IDs, source text, spans, and
+with the published 0.2.2 wheel, a separate 0.3.0 environment, and local
+`nomic-embed-text`. Pass `--candidate-version 0.3.0`. It checks exact IDs, source text, spans, and
 correction links across the upgrade and restored service.
 The [preview upgrade proof](../scripts/verify_preview_upgrade.py) seeds RC1
 with a correction before upgrading. It checks historical recall, the buried
@@ -268,6 +274,11 @@ without re-embedding any record. Receipts issued before model attribution
 are refreshed by a new scan. Records remain available by ID and eligible for
 verified lexical search while their active-revision passage vectors are rebuilt.
 
+On Chroma 0.x, a query can verify model attribution for at most 256 records
+in a namespace. Larger namespaces conservatively report
+`canonical_embedding: unverified` even when every vector has the right tag.
+The offline backfill can still prove complete historical passage coverage.
+
 If the configured model's vector dimensions differ from the existing canonical
 collection, backfilled passage hits can still be retrieved and records still
 open by ID. Recall reports partial coverage because the canonical vector index
@@ -278,7 +289,7 @@ to that collection.
 Restore the complete pre-backfill backup with all clients stopped if a rollback
 is required. Restoring the backup also rolls back any writes made since it was
 taken. Keep the temporal sidecar and queue in sync with the store and follow
-the [upgrade and rollback instructions](releases/0.3.0rc2.md#upgrade-and-rollback)
+the [upgrade and rollback instructions](releases/0.3.0.md#upgrade-and-rollback)
 when also changing the installed Fidelis version.
 
 ## Write acknowledgements
@@ -322,6 +333,9 @@ on POSIX systems.
 At the limit, new records and corrections receive `rejected` with
 `reason: "budget_exceeded"`. Verified duplicates consume no additional slot;
 their current stored text and user must match, even after a native update.
+When a write declares a source, a duplicate must carry the same source.
+Identical text with another declared source has its own record and counts
+toward the limit.
 The capacity guard permits native memory updates and deletions at the limit.
 Lowering the limit preserves existing data and holds new admissions until there
 is headroom. Reads remain available.
@@ -506,12 +520,12 @@ the entire corpus. Without
 BM25 the dense path remains available. Install the extra with:
 
 ```bash
-python3 -m pip install "fidelis-memory[hybrid]==0.3.0rc2"
+python3 -m pip install "fidelis-memory[hybrid]==0.3.0"
 ```
 
-Legacy optional filter/flagship tiers can call configured model endpoints. They
-are not the default MCP modes. Historical benchmarks of those pipelines must
-not be attributed to the redesigned fast path. Full QA evaluation is deferred.
+The optional legacy filter and flagship tiers can call configured model
+endpoints. Use the [default MCP recall benchmark](../bench/mcp_grounded/README.md)
+for measured grounded answers through the default path.
 
 ## Retrieval coverage
 
@@ -527,7 +541,7 @@ historical backfill for the active snapshot.
 | `rerank` | `ok`, `partial`, `failed`, or `not_run`. |
 | `failed_probes` | Number of candidate probes that failed. |
 | `historical_index` | `legacy_unverified` without a current scope receipt, `partial` for an incomplete scan, or `complete_proven_at_backfill`. See the [offline backfill procedure](#backfill-existing-embedding-coverage). |
-| `canonical_embedding` | `available` when scoped canonical vectors match the active digest, `unverified` when some vectors have a different or unknown digest, or `incompatible` when canonical dimensions differ. Verified active-revision passages and scoped lexical postings can still retrieve the corresponding records. |
+| `canonical_embedding` | `available` when scoped canonical vectors match the active digest, `unverified` when the scope contains a different or unknown digest or exceeds the verification bound on older Chroma, or `incompatible` when canonical dimensions differ. Verified active-revision passages and scoped lexical postings can still retrieve the corresponding records. |
 | `passage_search` | `available`, `unavailable`, or `not_run`. If the passage index is unavailable, available canonical and lexical hits remain eligible and query coverage is partial. |
 | `sparse_search` | `ok`, `incomplete`, `budget_exhausted`, `failed`, or `not_run` for exact lexical candidate search. `incomplete` records a write or cleanup gap. A gap, failure or budget limit makes query coverage partial. |
 
@@ -572,13 +586,12 @@ upgrade; preserve the old environment for rollback. See [SECURITY.md](../SECURIT
 
 ## Native Gemini extension
 
-For stable 0.2.2, follow the [four-tool setup](../README.md#connect-an-agent).
-For the six-tool 0.3.0rc2 preview, run the matching local service and put
-`uvx` on your PATH. Use this extension as your only Fidelis registration
-in Gemini.
+Run the 0.3.0 local service and put `uvx` on your PATH. Use this extension
+as your only Fidelis registration in Gemini. Existing 0.2.2 users can
+follow the [upgrade instructions](releases/0.3.0.md#upgrade-and-rollback).
 
 ```sh
-gemini extensions install https://github.com/hermes-labs-ai/fidelis --ref=v0.3.0rc2
+gemini extensions install https://github.com/hermes-labs-ai/fidelis --ref=v0.3.0
 ```
 
-`gemini-extension.json` pins the same PyPI package as this checkout’s server.json. The public MCP Registry stays on stable 0.2.2.
+Both `gemini-extension.json` and `server.json` pin the 0.3.0 PyPI package.

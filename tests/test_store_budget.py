@@ -1420,15 +1420,66 @@ def queued_source(memory, text, *, kind="store", **kwargs):
     return rid, path
 
 
+def test_pending_retry_compares_only_retained_metadata(tmp_path):
+    memory = memory_for(tmp_path, 3)
+    text = "Synthetic pending record with a retained source and ignored client label."
+    metadata = {"source": "first", "label": "ignored"}
+    memory.embedding_model.fail = True
+    queued = degrade.safe_add(memory, text, "agent", kind="store", metadata=metadata)
+    memory.embedding_model.fail = False
+    retry = degrade.safe_add(memory, text, "agent", kind="store", metadata=metadata)
+    assert retry["status"] == "queued" and retry["id"] == queued["id"]
+    assert not memory.vector_store.rows
+    other = degrade.safe_add(memory, text, "agent", kind="store", metadata={"source": "second"})
+    assert other["status"] == "stored"
+    assert degrade.replay_queue(memory, "agent")["replayed"] == 1
+    assert set(memory.vector_store.rows) == {queued["id"], other["id"]}
+
+
+def test_retirement_conflict_does_not_block_next_source(tmp_path):
+    memory = memory_for(tmp_path, 4, store=RejectingStore())
+    _, first = queued_source(memory, "Synthetic rejected fact")
+    rec = json.loads(first.read_text())
+    first.unlink()
+    first = first.with_name("000-first.json")
+    first.write_text(json.dumps(dict(rec, attempts=degrade.MAX_ATTEMPTS - 1)))
+    dead = degrade._dead_dir() / first.name
+    dead.parent.mkdir(exist_ok=True)
+    dead.write_bytes(b"previous dead letter")
+    rid, second = queued_source(memory, "Synthetic unrelated healthy retained source.")
+    second.rename(second.with_name("zzz-second.json"))
+    stats = degrade.replay_queue(memory, "agent")
+    assert stats["failed"] == stats["remaining"] == stats["replayed"] == 1
+    assert first.exists() and dead.read_bytes() == b"previous dead letter"
+    assert list(memory.vector_store.rows) == [rid]
+
+
+def test_interrupted_verbatim_nonwrite_releases_attempt_and_target(tmp_path):
+    memory = memory_for(tmp_path)
+    rid, path = queued_source(memory, "Synthetic interrupted store before persistence.")
+    rec = json.loads(path.read_text())
+    rec["_budget_attempts"] = [{"id": rid, "event": "ADD", "hash": "target"}]
+    rec["_budget_target"] = "target"
+    path.write_text(json.dumps(rec))
+    assert memory._fidelis_budget.prior_actions(memory.vector_store, path) == []
+    assert budget._unapplied_store(json.loads(path.read_text()))
+
+
 @pytest.mark.parametrize("limit", [1, 3])
-def test_dead_plain_source_client_retry_and_original_recovery(tmp_path, limit):
+@pytest.mark.parametrize("failure", ["embedding", "insert"])
+def test_dead_plain_source_client_retry_and_original_recovery(tmp_path, limit, failure, monkeypatch):
     memory = memory_for(tmp_path, limit)
     degrade.configure_temporal(tmp_path / "store")
     text = "Synthetic plain source with a durable verification condition."
     memory.embedding_model.fail = True
     original = degrade.safe_add(memory, text, "agent", kind="store")
-    for _ in range(degrade.MAX_ATTEMPTS):
-        degrade.replay_queue(memory, "agent")
+    with monkeypatch.context() as patch:
+        if failure == "insert":
+            memory.embedding_model.fail = False
+            patch.setattr(memory.vector_store, "insert", lambda **kwargs: None)
+        for _ in range(degrade.MAX_ATTEMPTS):
+            degrade.replay_queue(memory, "agent")
+    memory.embedding_model.fail = True
     dead = next((degrade._queue_dir() / "dead").glob("*.json"))
     before = dead.read_bytes()
     held = degrade.safe_add(memory, text, "agent", kind="store")
