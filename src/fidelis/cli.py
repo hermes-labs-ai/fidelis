@@ -466,7 +466,7 @@ def cmd_seed(args):
     from fidelis.config import load
     sources = [Path(s) for s in args.sources]
     cfg = load()
-    seed(
+    stats = seed(
         sources=sources,
         base_url=_base_url(),
         cfg=cfg,
@@ -477,6 +477,10 @@ def cmd_seed(args):
         delay_ms=args.delay,
         use_add=args.add,
     )
+    if stats["errors"]:
+        raise SystemExit(1)
+    if stats["queued"]:
+        raise SystemExit(2)
 
 
 def cmd_snapshot(args):

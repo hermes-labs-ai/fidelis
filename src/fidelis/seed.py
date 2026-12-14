@@ -91,7 +91,7 @@ _CURATE_SYSTEM = (
 def _curate(text: str, endpoint: str, token: str, model: str, timeout: float) -> list[str]:
     """
     Call the filter LLM to extract curated facts from a text chunk.
-    Returns list of fact strings, or [] on failure.
+    Return a list of facts. A failed request must remain retryable.
     """
     payload = json.dumps({
         "model": model,
@@ -127,17 +127,21 @@ def _curate(text: str, endpoint: str, token: str, model: str, timeout: float) ->
         # Extract every [...] block and flatten.
         import re
         all_facts: list[str] = []
+        valid_response = False
         for m in re.finditer(r"\[([^\[\]]*)\]", raw):
             try:
                 parsed = json.loads(m.group(0))
-                if isinstance(parsed, list):
+                if isinstance(parsed, list) and all(isinstance(f, str) for f in parsed):
+                    valid_response = True
                     all_facts.extend(f for f in parsed if isinstance(f, str) and len(f.strip()) > 5)
             except json.JSONDecodeError:  # noqa: silent — partial JSON match in regex sweep, skip to next match
                 pass
 
+        if not valid_response:
+            raise ValueError("missing fact array")
         return all_facts
-    except Exception:
-        return []
+    except Exception as exc:
+        raise RuntimeError("curation failed") from exc
 
 
 def _resolve_curation_endpoint(cfg: dict) -> tuple[str, str, str]:
@@ -209,32 +213,25 @@ def _hash_text(text: str) -> str:
 
 # ── HTTP ────────────────────────────────────────────────────────────────────
 
-def _store(base_url: str, text: str, timeout: int = 30) -> str:
-    """POST /store — verbatim write. Returns memory id."""
-    data = json.dumps({"text": text}).encode()
+def _write(base_url: str, text: str, *, use_add: bool) -> tuple[str, list[str]]:
+    """Count only explicit storage acknowledgements. A queue ID is not a fact."""
+    route = "add" if use_add else "store"
     req = urllib.request.Request(
-        f"{base_url}/store",
-        data=data,
-        headers={"Content-Type": "application/json"},
-        method="POST",
+        f"{base_url}/{route}", data=json.dumps({"text": text}).encode(),
+        headers={"Content-Type": "application/json"}, method="POST",
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with urllib.request.urlopen(req, timeout=120 if use_add else 30) as resp:
         result = json.loads(resp.read())
-    return result.get("id", "")
-
-
-def _add(base_url: str, text: str, timeout: int = 120) -> tuple[int, list[str]]:
-    """POST /add — mem0 extraction path. Returns (count, memories)."""
-    data = json.dumps({"text": text}).encode()
-    req = urllib.request.Request(
-        f"{base_url}/add",
-        data=data,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        result = json.loads(resp.read())
-    return result.get("count", 0), result.get("memories", [])
+    status = result.get("status")
+    record_id = result.get("id")
+    if status == "stored" and use_add:
+        memories = result.get("memories")
+        if (isinstance(memories, list) and memories and result.get("count") == len(memories)
+                and all(isinstance(item, str) and item.strip() for item in memories)):
+            return status, memories
+    elif status in ("stored", "duplicate", "queued") and isinstance(record_id, str) and record_id.strip():
+        return status, [text] if status == "stored" else []
+    raise ValueError(f"/{route} did not acknowledge the write")
 
 
 def _check_server(base_url: str) -> int:
@@ -272,6 +269,8 @@ def seed(
         "files_skipped": 0,
         "chunks_read": 0,
         "facts_written": 0,
+        "queued": 0,
+        "duplicates": 0,
         "errors": 0,
     }
 
@@ -342,79 +341,50 @@ def seed(
         file_errors = 0
 
         for i, chunk in enumerate(chunks, 1):
-            if use_add:
-                # Legacy: raw chunk → mem0 extraction → store
-                if dry_run:
-                    print(f"      [{i}/{len(chunks)}] DRY /add: {chunk[:80].replace(chr(10),' ')!r}")
-                    stats["facts_written"] += 1
-                    continue
-                try:
-                    count, memories = _add(base_url, chunk)
-                    file_facts += count
-                    stats["facts_written"] += count
-                    if verbose:
-                        for m in memories:
-                            print(f"      + {m[:90]}")
-                    if delay_ms:
-                        time.sleep(delay_ms / 1000)
-                except Exception as e:
-                    print(f"      [!] chunk {i}: {e}", file=sys.stderr)
-                    file_errors += 1
-                    stats["errors"] += 1
-            elif verbatim_fallback:
-                # No LLM available: store the chunk verbatim. Dedup by content hash so
-                # re-seeding an edited file (the --force auto-seed hook) only writes
-                # genuinely-new chunks instead of duplicating unchanged sections —
-                # /store does not dedup server-side (safe_add mints a fresh uuid each call).
-                chash = _hash_text(chunk)
-                if chash in chunk_state:
-                    if verbose:
-                        print(f"      [{i}/{len(chunks)}] (chunk already stored, skip)")
-                    continue
-                if dry_run:
-                    print(f"      [{i}/{len(chunks)}] DRY verbatim /store: {chunk[:80].replace(chr(10),' ')!r}")
-                    stats["facts_written"] += 1
-                    continue
-                try:
-                    _store(base_url, chunk)
-                    chunk_state.add(chash)
-                    file_facts += 1
-                    stats["facts_written"] += 1
-                    if verbose:
-                        print(f"      + {chunk[:90]!r}")
-                    if delay_ms:
-                        time.sleep(delay_ms / 1000)
-                except Exception as e:
-                    print(f"      [!] chunk {i}: {e}", file=sys.stderr)
-                    file_errors += 1
-                    stats["errors"] += 1
+            if use_add or verbatim_fallback:
+                items = [chunk]
             else:
-                # Preferred: LLM curates → /store verbatim
-                facts = _curate(chunk, endpoint, token, model, timeout)  # type: ignore[possibly-undefined]
-                if not facts:
+                try:
+                    items = _curate(chunk, endpoint, token, model, timeout)
+                except RuntimeError as exc:
+                    print(f"      [!] chunk {i}: {exc}", file=sys.stderr)
+                    file_errors += 1
+                    stats["errors"] += 1
+                    continue
+            for item in items:
+                # Keep existing verbatim hashes. Retry other modes only for
+                # unacknowledged items of this exact file revision and endpoint.
+                if verbatim_fallback:
+                    key = _hash_text(item)
+                else:
+                    route = "add" if use_add else "curated"
+                    key = route + ":" + _hash_text(json.dumps([base_url, file_key, file_hash, i, item]))
+                if key in chunk_state:
                     if verbose:
-                        print(f"      [{i}/{len(chunks)}] (no facts extracted)")
+                        print(f"      [{i}/{len(chunks)}] already acknowledged, skip")
                     continue
-
                 if dry_run:
-                    for f in facts:
-                        print(f"      DRY: {f[:100]}")
-                    stats["facts_written"] += len(facts)
+                    print(f"      [{i}/{len(chunks)}] DRY: {item[:100]!r}")
                     continue
-
-                for fact in facts:
-                    try:
-                        _store(base_url, fact)
-                        file_facts += 1
-                        stats["facts_written"] += 1
-                        if verbose:
-                            print(f"      + {fact[:100]}")
-                        if delay_ms:
-                            time.sleep(delay_ms / 1000)
-                    except Exception as e:
-                        print(f"      [!] store failed: {e}", file=sys.stderr)
-                        file_errors += 1
-                        stats["errors"] += 1
+                try:
+                    status, written = _write(base_url, item, use_add=use_add)
+                except Exception as exc:
+                    print(f"      [!] chunk {i}: {exc}", file=sys.stderr)
+                    file_errors += 1
+                    stats["errors"] += 1
+                    continue
+                chunk_state.add(key)
+                if status == "queued":
+                    stats["queued"] += 1
+                elif status == "duplicate":
+                    stats["duplicates"] += 1
+                file_facts += len(written)
+                stats["facts_written"] += len(written)
+                if verbose:
+                    for fact in written:
+                        print(f"      + {fact[:100]}")
+                if delay_ms:
+                    time.sleep(delay_ms / 1000)
 
         if not dry_run and file_errors == 0:
             state[file_key] = file_hash
@@ -435,6 +405,10 @@ def seed(
     print(f"  files skipped   : {stats['files_skipped']}  (unchanged)")
     print(f"  chunks read     : {stats['chunks_read']}")
     print(f"  facts written   : {stats['facts_written']}")
+    if stats["queued"]:
+        print(f"  queued          : {stats['queued']} (pending replay, check /stats before retrying)")
+    if stats["duplicates"]:
+        print(f"  duplicates      : {stats['duplicates']}")
     if stats["errors"]:
         print(f"  errors          : {stats['errors']}")
 
