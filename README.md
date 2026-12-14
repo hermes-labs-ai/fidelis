@@ -131,5 +131,7 @@ records. [Security and storage](SECURITY.md)
   [Local benchmark example](examples/landscape/)
 - Run the frozen default MCP benchmark to examine exact evidence, corrections,
   and abstention in a disposable corpus. [Grounded-answer replay](bench/mcp_grounded/README.md)
+- Reproduce a matched LongMemEval-S comparison with pinned source, corpus, and
+  model identities. [Frozen benchmark](bench/frozen_lme/README.md)
 
-[Reference](docs/full-reference.md) · [Release notes](docs/releases/0.3.0.md) · [Contribute](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Apache-2.0 license](LICENSE)
+[Reference](docs/full-reference.md) · [Release notes](docs/releases/0.3.0.md) · [Roadmap](ROADMAP.md) · [Contribute](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Apache-2.0 license](LICENSE)
