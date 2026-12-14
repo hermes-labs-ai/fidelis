@@ -104,6 +104,36 @@ retain or consolidation. Retain usage counts come from its own response.
 Missing token counts appear as null. Consolidation work is reflected in
 indexing time. The timed process includes database startup and teardown.
 
+## Declared source sensitivity
+
+`matched-source-sensitivity` compares two Fidelis stores using the same
+candidate, chunks, embedding model, reader, and judge. Its primary arm
+declares an opaque benchmark session ID as the top-level `source` on each
+implicit-ID `/store` request. It reads the record back through `/get` and
+verifies the ID, source, and original text before counting the write. The
+paired control sends the same texts through `/store` in text-only mode.
+
+```sh
+"$setup/runner/bin/python" -m bench.frozen_lme.configure matched-source-sensitivity \
+    --candidate-source "$candidate_src" --fidelis-python "$fidelis_python" \
+    --output "$source_config"
+```
+
+Freeze this profile separately. It requires a candidate that can retain two
+identical texts from different declared sources with distinct canonical IDs.
+Preflight rejects older runtimes that collapse the records, drop their
+sources, or lack `/get`. The default `matched-raw` profile uses text-only
+writes. Replay any previous frozen run using the evaluation revision in its
+manifest.
+
+The retrieval ledger records each returned record ID beside its verified
+source ID. Equal text contributes source coverage for each independently
+verified record returned by the query. The audit counts source readback time
+inside indexing time and reports it separately as `source_readback`. This
+profile measures sensitivity to caller-supplied source identity within Fidelis.
+
+## Run the frozen protocol
+
 ```sh
 "$setup/runner/bin/python" -m bench.frozen_lme.run plan --data "$data" --cohort pilot
 "$setup/runner/bin/python" -m bench.frozen_lme.run freeze --data "$data" --config "$config" --lock "$lock" --scratch "$scratch"

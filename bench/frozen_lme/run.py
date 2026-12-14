@@ -149,6 +149,7 @@ def _plan(questions, corpus: str) -> dict:
 
 
 def _preflight(config: dict, scratch: Path) -> None:
+    from .fidelis_adapter import DECLARED_SESSION_SOURCE
     from .judge import Judge
     from .reader import Reader
 
@@ -160,20 +161,34 @@ def _preflight(config: dict, scratch: Path) -> None:
     for name, spec in config["systems"].items():
         if spec["adapter"] in CONTROLS:
             continue
+        source_aware = (
+            spec["adapter"] == "fidelis"
+            and spec["config"].get("source_mode") == DECLARED_SESSION_SOURCE
+        )
+        probes = (probe,)
+        if source_aware:
+            probes += (Session("probe-second-origin", probe.date, probe.turns),)
         try:
             with TemporaryDirectory(prefix="lme-preflight-", dir=scratch) as directory:
                 adapter = _adapter(spec, Path(directory))
                 try:
-                    report = adapter.index((probe,))
+                    report = adapter.index(probes)
                     if (
                         report.infrastructure_error
-                        or report.indexed_sessions != 1
+                        or report.indexed_sessions != len(probes)
                         or report.rejected_sessions
                     ):
-                        raise RuntimeError(report.infrastructure_error or "synthetic index failed")
+                        if report.infrastructure_error:
+                            raise RuntimeError(report.infrastructure_error)
+                        if source_aware:
+                            raise RuntimeError("synthetic index did not retain both declared sources")
+                        raise RuntimeError("synthetic index failed")
+                    if source_aware and report.details.get("shared_texts_across_verified_sources") != 1:
+                        raise RuntimeError("synthetic index could not verify both declared sources")
                     hits = adapter.search("What atlas does Alder Observatory use?", probe.date, 1)
+                    source_ids = {session.source_id for session in probes}
                     if not any(
-                        probe.source_id in hit.source_ids and "violet atlas" in hit.text.casefold()
+                        source_ids.intersection(hit.source_ids) and "violet atlas" in hit.text.casefold()
                         for hit in hits
                     ):
                         raise RuntimeError("synthetic query did not return the indexed evidence")
@@ -331,6 +346,8 @@ def _retrieve(question, cluster: str, spec, scratch: Path, corpus: str) -> dict:
                 row["indexed_sessions"] = report.indexed_sessions
                 row["rejected_sessions"] = list(report.rejected_sessions)
                 row["index_details"] = report.details
+                if "source_readback_seconds" in report.details:
+                    row["seconds"]["source_readback"] = report.details["source_readback_seconds"]
                 if report.infrastructure_error:
                     raise RuntimeError(report.infrastructure_error)
             row["seconds"][phase] = perf_counter() - started

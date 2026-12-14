@@ -37,6 +37,30 @@ def test_whole_session_profile_pins_each_release_version(tmp_path, monkeypatch):
     assert config["systems"]["fidelis-prior-whole"]["config"]["version"] == "0.2.2"
 
 
+def test_source_sensitivity_holds_runtime_and_chunks_constant(tmp_path, monkeypatch):
+    source = tmp_path / "src"
+    package = source / "fidelis"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text('__version__ = "0.3.0"')
+    (package / "server.py").touch()
+    config_path = tmp_path / "config.json"
+    monkeypatch.setattr(
+        sys, "argv",
+        [
+            "configure", "matched-source-sensitivity", "--candidate-source", str(source),
+            "--fidelis-python", sys.executable, "--output", str(config_path),
+        ],
+    )
+    configure()
+    config = json.loads(config_path.read_bytes())
+    assert config["comparators"] == ["fidelis-chunks"]
+    control = config["systems"]["fidelis-chunks"]
+    source_aware = config["systems"][config["primary"]]
+    assert control["config"]["ingest_mode"] == "session-chunks"
+    assert source_aware["config"] == {**control["config"], "source_mode": "declared-session"}
+    assert source_aware["provenance"] == "complete"
+
+
 def test_staged_cache_fingerprints_reject_escaping_files_and_detect_drift(tmp_path):
     cache = tmp_path / "cache"
     cache.mkdir()
