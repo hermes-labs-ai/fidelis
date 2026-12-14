@@ -1,4 +1,5 @@
 import json
+import logging
 import socket
 import sys
 from unittest.mock import Mock
@@ -27,7 +28,6 @@ def test_whole_session_profile_pins_each_release_version(tmp_path, monkeypatch):
         [
             "configure", "whole-session", "--candidate-source", str(candidate),
             "--prior-source", str(prior), "--fidelis-python", sys.executable,
-            "--fidelis-version", "0.3.0rc2", "--prior-fidelis-version", "0.2.2",
             "--output", str(config_path),
         ],
     )
@@ -142,6 +142,56 @@ def test_mem0_tracks_extractor_failure_even_when_add_returns_empty():
     report = adapter.index((session,))
     assert report.indexed_sessions == report.details["sessions_without_new_memories"] == 0
     assert "extractor TimeoutError" in report.infrastructure_error
+
+
+def test_mem0_exposes_duplicate_extraction_without_inventing_a_native_source():
+    memory = Mock()
+    adapter = Mem0Adapter(memory)
+    fact = "The atlas is violet"
+    tracked = adapter.tracked_extractor(
+        lambda: json.dumps({"memory": [{"text": fact}]}),
+        lambda output: _check_extraction(output, str, str),
+    )
+
+    def add(_, *, metadata, **kwargs):
+        tracked()
+        if metadata["source_id"] == "first":
+            return {"results": [{"event": "ADD", "memory": fact}]}
+        logging.getLogger("mem0.memory.main").debug("Skipping duplicate memory (hash match): %s", fact)
+        return {"results": []}
+
+    memory.add.side_effect = add
+    memory.search.return_value = {
+        "results": [{"memory": fact, "metadata": {"source_id": "first"}}],
+    }
+    sessions = tuple(
+        Session(source, "2025-01-01T10:00", (Turn("user", fact),))
+        for source in ("first", "repeat")
+    )
+    report = adapter.index(sessions)
+    assert report.indexed_sessions == 2
+    assert report.details["native_deduplication_by_session"] == {"repeat": 1}
+    assert adapter.search("Which atlas?", "2025-01-02T10:00", 2) == [
+        Hit(fact, ("first",), sessions[0].date),
+    ]
+    assert adapter.query_diagnostics["extracted_source_ids_without_native_attribution"] == {
+        "1": ["repeat"],
+    }
+
+
+def test_mem0_incomplete_write_receipt_fails_without_a_native_deduplication_event():
+    memory = Mock()
+    adapter = Mem0Adapter(memory)
+
+    def add(*args, **kwargs):
+        adapter.extracted_facts = ("first fact", "second fact")
+        return {"results": [{"event": "ADD"}]}
+
+    memory.add.side_effect = add
+    session = Session("s0", "2025-01-01T10:00", (Turn("user", "Fixture"),))
+    report = adapter.index((session,))
+    assert report.indexed_sessions == 0
+    assert "did not confirm the expected writes" in report.infrastructure_error
 
 
 def test_hindsight_connects_through_the_private_unix_socket_only(tmp_path, monkeypatch):
@@ -265,3 +315,20 @@ def test_hindsight_reports_failed_consolidation_after_confirmed_retains(tmp_path
     assert report.indexed_sessions == 1
     assert report.details["sessions_unattempted"] == 0
     assert "consolidation failed: TimeoutError" in report.infrastructure_error
+
+
+@pytest.mark.parametrize("kind", ["mem0", "hindsight"])
+def test_model_drift_invalidates_a_completed_retrieval(tmp_path, kind):
+    verify = Mock(side_effect=[None, RuntimeError("model digest changed")])
+    if kind == "mem0":
+        memory = Mock()
+        memory.search.return_value = {"results": []}
+        adapter = Mem0Adapter(memory, infer=False, verify_models=verify)
+    else:
+        adapter = HindsightAdapter(
+            Mock(), tmp_path / "api.sock", tmp_path / "unused.log",
+            native=False, verify_models=verify,
+        )
+        adapter._request = Mock(return_value={"results": []})
+    with pytest.raises(RuntimeError, match="model digest changed"):
+        adapter.search("Which atlas?", "2025-01-02T10:00", 1)

@@ -26,7 +26,7 @@ def _bm25_identity(cache: Path) -> dict[str, str]:
     return hashes
 
 
-def _check_extraction(response, remove_code_blocks, extract_json) -> None:
+def _check_extraction(response, remove_code_blocks, extract_json) -> tuple[str, ...]:
     """Distinguish valid empty extraction from output the pinned SDK drops."""
     try:
         clean = remove_code_blocks(response)
@@ -44,12 +44,14 @@ def _check_extraction(response, remove_code_blocks, extract_json) -> None:
             raise ValueError("invalid facts")
     except (AttributeError, KeyError, TypeError, ValueError):
         raise RuntimeError("Mem0 returned malformed extraction output") from None
+    return tuple(fact["text"] for fact in facts)
 
 
 class _WriteDiagnostics(logging.Handler):
     def __init__(self):
-        super().__init__(logging.WARNING)
+        super().__init__(logging.DEBUG)
         self.failure = None
+        self.deduplicated = 0
 
     def emit(self, record):
         message = record.getMessage()
@@ -57,21 +59,27 @@ class _WriteDiagnostics(logging.Handler):
             self.failure = "an extracted fact could not be embedded"
         elif message.startswith("Failed to insert memory "):
             self.failure = "an extracted fact could not be persisted"
+        elif message.startswith("Skipping duplicate memory (hash match):"):
+            self.deduplicated += 1
 
 
 class Mem0Adapter:
-    def __init__(self, memory, *, infer: bool = True, runtime: dict | None = None):
+    def __init__(self, memory, *, infer: bool = True, runtime: dict | None = None, verify_models=None):
         self.memory = memory
         self.infer = infer
         self.runtime = runtime
+        self.verify_models = verify_models or (lambda: None)
         self.sources: dict[str, str] = {}
         self.extractor_failure: str | None = None
+        self.extracted_facts: tuple[str, ...] | None = None
+        self._extraction_sources: dict[str, set[str]] = {}
+        self.query_diagnostics: dict = {}
 
     def tracked_extractor(self, generate, validate):
         def tracked(*args, **kwargs):
             try:
                 response = generate(*args, **kwargs)
-                validate(response)
+                self.extracted_facts = validate(response)
                 return response
             except Exception as exc:
                 self.extractor_failure = type(exc).__name__
@@ -80,16 +88,19 @@ class Mem0Adapter:
         return tracked
 
     def index(self, sessions: tuple[Session, ...]) -> IndexReport:
+        self.verify_models()
         without_new_memories = 0
         completed = attempted = 0
         infrastructure_error = None
         diagnostics = _WriteDiagnostics()
         logger = logging.getLogger("mem0.memory.main")
         level = logger.level
+        propagate = logger.propagate
+        deduplicated_sessions = {}
         if self.infer:
             logger.addHandler(diagnostics)
-            if logger.getEffectiveLevel() > logging.WARNING:
-                logger.setLevel(logging.WARNING)
+            logger.setLevel(logging.DEBUG)
+            logger.propagate = False
         try:
             for session in sessions:
                 attempted += 1
@@ -106,6 +117,8 @@ class Mem0Adapter:
                     ]
                 try:
                     self.extractor_failure = None
+                    self.extracted_facts = None
+                    diagnostics.deduplicated = 0
                     results = self.memory.add(
                         messages,
                         user_id=USER_ID,
@@ -116,12 +129,14 @@ class Mem0Adapter:
                         raise RuntimeError("Mem0 extraction did not complete")
                     if diagnostics.failure:
                         raise RuntimeError(diagnostics.failure)
-                    if (
-                        not isinstance(results, list)
-                        or not self.infer
-                        and len(results) != len(messages)
+                    expected = len(messages) if not self.infer else None
+                    if self.extracted_facts is not None:
+                        expected = len(self.extracted_facts) - diagnostics.deduplicated
+                    if not isinstance(results, list) or (
+                        expected is not None and len(results) != expected
                     ):
-                        raise RuntimeError("Mem0 did not confirm the requested writes")
+                        diagnostics.failure = "Mem0 did not confirm the expected writes"
+                        raise RuntimeError(diagnostics.failure)
                 except Exception as exc:
                     infrastructure_error = (
                         f"Mem0 index failed for {session.source_id}: {type(exc).__name__}"
@@ -133,37 +148,58 @@ class Mem0Adapter:
                     break
                 if not results:
                     without_new_memories += 1
+                if diagnostics.deduplicated:
+                    deduplicated_sessions[session.source_id] = diagnostics.deduplicated
+                for text in self.extracted_facts or ():
+                    self._extraction_sources.setdefault(text, set()).add(session.source_id)
                 completed += 1
                 self.sources[session.source_id] = session.date
         finally:
             if self.infer:
                 logger.removeHandler(diagnostics)
                 logger.setLevel(level)
+                logger.propagate = propagate
+        if infrastructure_error is None:
+            try:
+                self.verify_models()
+            except Exception as exc:
+                infrastructure_error = f"Mem0 model verification failed after indexing: {exc}"
         return IndexReport(
             completed,
             details={
                 "ingest_mode": "native" if self.infer else "verbatim",
                 "sessions_without_new_memories": without_new_memories,
                 "sessions_unattempted": len(sessions) - attempted,
+                "native_deduplication_by_session": deduplicated_sessions,
                 **({"mem0": self.runtime} if self.runtime is not None else {}),
             },
             infrastructure_error=infrastructure_error,
         )
 
     def search(self, question: str, question_date: str, limit: int) -> list[Hit]:
+        self.verify_models()
         # OSS Mem0 rejects the managed platform's reference_date argument.
         query = question
         if self.infer:
             query = f"{question}\nQuestion date: {question_date}"
         results = self.memory.search(query, filters={"user_id": USER_ID}, top_k=limit)["results"]
+        self.verify_models()
 
         hits = []
+        unattributed_extractions = {}
         for result in results:
             source = (result.get("metadata") or {}).get("source_id")
+            text = result["memory"]
+            other_extractions = self._extraction_sources.get(text, set()) - {source}
+            if other_extractions:
+                unattributed_extractions[str(len(hits) + 1)] = sorted(other_extractions)
             if source in self.sources:
-                hits.append(Hit(result["memory"], (source,), self.sources[source]))
+                hits.append(Hit(text, (source,), self.sources[source]))
             else:
-                hits.append(Hit(result["memory"]))
+                hits.append(Hit(text))
+        self.query_diagnostics = {
+            "extracted_source_ids_without_native_attribution": unattributed_extractions,
+        }
         return hits
 
     def close(self) -> None:
@@ -185,7 +221,11 @@ def create(state: Path, config: dict) -> Mem0Adapter:
     if ingest_mode not in {"native", "verbatim"}:
         raise ValueError("Mem0 ingest_mode must be native or verbatim")
     infer = ingest_mode == "native"
-    url = verify_ollama(config, require_llm=infer)
+
+    def verify_models():
+        return verify_ollama(config, require_llm=infer)
+
+    url = verify_models()
     bm25_cache = Path(config["bm25_cache"])
     if not bm25_cache.is_absolute() or not bm25_cache.is_dir():
         raise ValueError("Pass an absolute path to the staged fastembed BM25 cache")
@@ -245,7 +285,7 @@ def create(state: Path, config: dict) -> Mem0Adapter:
             },
         }
         memory = Memory.from_config(local_config)
-        adapter = Mem0Adapter(memory, infer=infer, runtime=runtime)
+        adapter = Mem0Adapter(memory, infer=infer, runtime=runtime, verify_models=verify_models)
         try:
             if infer:
                 from mem0.memory.utils import extract_json, remove_code_blocks

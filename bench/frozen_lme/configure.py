@@ -1,6 +1,7 @@
 """Generate portable evaluation profiles with local runtime paths resolved at use."""
 
 from argparse import ArgumentParser
+import ast
 import json
 from pathlib import Path
 
@@ -16,18 +17,33 @@ def _system(adapter: str, config: dict | None = None, provenance: str = "complet
     return {"adapter": adapter, "provenance": provenance, "config": config or {}}
 
 
+def _source_version(package: Path) -> str:
+    source = ast.parse((package / "__init__.py").read_bytes())
+    for assignment in source.body:
+        if (
+            isinstance(assignment, ast.Assign)
+            and any(isinstance(name, ast.Name) and name.id == "__version__" for name in assignment.targets)
+            and isinstance(assignment.value, ast.Constant)
+            and isinstance(assignment.value.value, str)
+            and assignment.value.value
+        ):
+            return assignment.value.value
+    raise ValueError("No literal Fidelis version found in the source; supply a version explicitly")
+
+
 def _fidelis(
     args, source: Path, *, ingest: str = "whole-session", packing: str = "canonical",
     version: str | None = None,
 ) -> dict:
     source = source.resolve(strict=True)
+    package = source / "fidelis"
     return _system(
         "fidelis",
         {
             "python": str(args.fidelis_python.absolute()),
             "source": str(source),
-            "version": version or args.fidelis_version,
-            "source_sha256": source_tree_sha256(source / "fidelis"),
+            "version": version or _source_version(package),
+            "source_sha256": source_tree_sha256(package),
             "ollama_url": args.ollama_origin,
             "model_digest": NOMIC_DIGEST,
             "ingest_mode": ingest,
@@ -75,7 +91,7 @@ def _alternative_systems(args, *, native: bool) -> dict:
 
 def _configuration(args) -> dict:
     primary = "fidelis-whole"
-    systems = {primary: _fidelis(args, args.candidate_source)}
+    systems = {primary: _fidelis(args, args.candidate_source, version=args.fidelis_version)}
     if args.profile == "whole-session":
         comparators = ["fidelis-prior-whole"]
         systems[comparators[0]] = _fidelis(
@@ -84,7 +100,9 @@ def _configuration(args) -> dict:
     elif args.profile == "matched-span-sensitivity":
         comparators = [primary]
         primary = "fidelis-spans"
-        systems[primary] = _fidelis(args, args.candidate_source, packing="matched-spans")
+        systems[primary] = _fidelis(
+            args, args.candidate_source, packing="matched-spans", version=args.fidelis_version
+        )
     elif args.profile == "native-extraction":
         alternatives = _alternative_systems(args, native=True)
         comparators = list(alternatives)
@@ -93,7 +111,9 @@ def _configuration(args) -> dict:
         primary = "fidelis-chunks"
         comparators = ["mem0-raw", "hindsight-raw", "dense", "bm25"]
         systems = {
-            primary: _fidelis(args, args.candidate_source, ingest="session-chunks"),
+            primary: _fidelis(
+                args, args.candidate_source, ingest="session-chunks", version=args.fidelis_version
+            ),
             **_alternative_systems(args, native=False),
             "bm25": _system("bm25"),
             "dense": _system("dense", {"ollama_url": args.ollama_origin}),
@@ -117,10 +137,10 @@ def main() -> None:
     parser.add_argument("--candidate-source", type=Path, required=True)
     parser.add_argument("--prior-source", type=Path)
     parser.add_argument("--fidelis-python", type=Path, required=True)
-    parser.add_argument("--fidelis-version", default="0.3.0rc1")
+    parser.add_argument("--fidelis-version", help="Override the version read from --candidate-source")
     parser.add_argument(
         "--prior-fidelis-version",
-        help="Version of --prior-source when it differs from --fidelis-version",
+        help="Override the version read from --prior-source",
     )
     parser.add_argument("--ollama-origin", default=OLLAMA_URL)
     parser.add_argument("--mem0-bm25-cache", type=Path)

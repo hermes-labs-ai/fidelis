@@ -67,11 +67,13 @@ class HindsightAdapter:
         database: subprocess.Popen | None = None,
         socket_files: TemporaryDirectory | None = None,
         runtime: dict | None = None,
+        verify_models=None,
     ):
         self.process = process
         self.database = database
         self.socket_files = socket_files
         self.runtime = runtime
+        self.verify_models = verify_models or (lambda: None)
         self.native = native
         self.socket_path = socket_path
         self.log_path = log_path
@@ -118,6 +120,7 @@ class HindsightAdapter:
         raise TimeoutError(f"Hindsight consolidation timed out. See {self.log_path}")
 
     def index(self, sessions: tuple[Session, ...]) -> IndexReport:
+        self.verify_models()
         usage = {"input_tokens": 0, "output_tokens": 0}
         completed = attempted = 0
         failure = None
@@ -149,7 +152,9 @@ class HindsightAdapter:
                     or response["items_count"] != len(items)
                 ):
                     raise RuntimeError("Hindsight did not confirm retaining a source session")
-                reported_usage = response.get("usage") or {}
+                reported_usage = response.get("usage")
+                if not isinstance(reported_usage, dict):
+                    reported_usage = {}
                 for key, total in usage.items():
                     tokens = reported_usage.get(key)
                     usage[key] = (
@@ -168,6 +173,11 @@ class HindsightAdapter:
                 self._consolidate()
             except Exception as exc:
                 failure = f"Hindsight consolidation failed: {type(exc).__name__}: {exc}"
+        if failure is None:
+            try:
+                self.verify_models()
+            except Exception as exc:
+                failure = f"Hindsight model verification failed after indexing: {exc}"
         return IndexReport(
             completed,
             details={
@@ -180,6 +190,7 @@ class HindsightAdapter:
         )
 
     def search(self, question: str, question_date: str, limit: int) -> list[Hit]:
+        self.verify_models()
         response = self._request(
             f"{BANK}/memories/recall",
             {
@@ -190,6 +201,7 @@ class HindsightAdapter:
                 **({"types": ["world", "experience", "observation"]} if self.native else {}),
             },
         )
+        self.verify_models()
         facts = response.get("source_facts") or {}
         hits = []
         for result in response["results"][:limit]:
@@ -314,7 +326,11 @@ def create(state: Path, config: dict) -> HindsightAdapter:
     if ingest_mode not in {"native", "verbatim"}:
         raise ValueError("Hindsight ingest_mode must be native or verbatim")
     native = ingest_mode == "native"
-    url = verify_ollama(config, require_llm=native)
+
+    def verify_models():
+        return verify_ollama(config, require_llm=native)
+
+    url = verify_models()
     bins = Path(config["postgres_bin"])
     if not bins.is_absolute() or not all((bins / handle).is_file() for handle in PG_HANDLES):
         raise ValueError("Pass the bin directory of the staged pg0 PostgreSQL 18.7.0 distribution")
@@ -383,19 +399,20 @@ import platform
 import sys
 from importlib.metadata import version
 from pathlib import Path
-from hindsight_api.engine.token_encoding import check_encoding
-from uvicorn.main import main
 
 versions = {{name: version(name) for name in {PACKAGES!r}}}
 if versions["hindsight-api-slim"] != {VERSION!r}:
     raise RuntimeError("Hindsight pin mismatch")
-check_encoding("o200k_base")
-check_encoding("cl100k_base")
 identity = {{"python": platform.python_version(), "packages": versions}}
 path = Path(sys.argv.pop(1))
 expected_identity = json.loads(sys.argv.pop(1))
 if expected_identity is not None and identity != expected_identity:
     raise RuntimeError("Hindsight Python environment differs from the frozen identity")
+from hindsight_api.engine.token_encoding import check_encoding
+from uvicorn.main import main
+
+check_encoding("o200k_base")
+check_encoding("cl100k_base")
 path.write_text(json.dumps(identity))
 main()
 """
@@ -439,7 +456,7 @@ main()
         raise
     adapter = HindsightAdapter(
         process, socket_path, log_path, native=native, database=database,
-        socket_files=socket_files, runtime=runtime,
+        socket_files=socket_files, runtime=runtime, verify_models=verify_models,
     )
     try:
         adapter.wait_ready()

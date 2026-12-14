@@ -5,7 +5,10 @@ Hindsight OSS. Use `matched-raw` to supply the same 2,400-character role-
 preserving transcript chunks to the native retrievers. Use `native-extraction`
 in a separate manifest to measure each system's own ingestion pipeline.
 Mem0 extracts facts and records invalid extraction output separately from a
-valid empty extraction. Hindsight consolidates observations and requests
+valid empty extraction. Its receipt records deduplication by input session.
+It also records exact repeated extractions that lack native source
+attribution in the returned record. The reader and provenance scores use the
+source metadata actually returned by Mem0. Hindsight consolidates observations and requests
 them alongside world and experience facts in native mode. These choices
 change the representation, model calls, and resource demands.
 
@@ -71,9 +74,10 @@ must fit within 103 bytes.
 Generate each configuration with `bench.frozen_lme.configure`. `candidate_src`
 and `prior_src` are source directories containing `fidelis/` and may come from
 immutable snapshots. The configure command binds their actual Python source
-hashes. `fidelis_python` names the same dedicated Python interpreter for both
-Fidelis sources. Pass `--fidelis-version` and `--prior-fidelis-version`
-when comparing two tagged versions.
+hashes and reads the version independently from each source tree.
+`fidelis_python` names the same dedicated Python interpreter for both
+Fidelis sources. Use `--fidelis-version` or `--prior-fidelis-version` to
+pin a version explicitly if the source defines it dynamically.
 
 ```sh
 "$setup/runner/bin/python" -m bench.frozen_lme.configure matched-raw \
