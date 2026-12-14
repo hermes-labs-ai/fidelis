@@ -37,7 +37,7 @@ def request(port, route, **data):
 
 
 @contextmanager
-def service(python, home, model_url, version, *, store_path=None):
+def service(python, home, model_url, version, *, store_path=None, launch_args=None):
     home.mkdir()
     store = home / "store" if store_path is None else store_path
     config = home / "config.json"
@@ -51,8 +51,10 @@ def service(python, home, model_url, version, *, store_path=None):
         "MEM0_TELEMETRY": "false", "ANONYMIZED_TELEMETRY": "false",
         "FIDELIS_RETRIEVAL_TELEMETRY": "0",
     }
+    if launch_args is None:
+        launch_args = ["-m", "fidelis.server"]
     with (home / "service.log").open("w+") as log, subprocess.Popen(
-        [python, "-I", "-m", "fidelis.server", "--config", str(config), "--host", "127.0.0.1"],
+        [python, "-I", *launch_args, "--config", str(config), "--host", "127.0.0.1"],
         env=env, cwd=home, stdout=log, stderr=log,
     ) as server:
         try:

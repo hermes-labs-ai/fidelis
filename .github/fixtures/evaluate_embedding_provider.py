@@ -81,7 +81,7 @@ def bundle(model_dir):
     return {**settings, "runtime_digest": digest, "model_bytes": sum(f["bytes"] for f in files.values())}
 
 
-def serve(model_dir, ready_file):
+def serve(model_dir, ready_file, fault_file=None):
     from fastembed import TextEmbedding
     from tokenizers import Tokenizer
 
@@ -148,6 +148,16 @@ def serve(model_dir, ready_file):
                     or not all(isinstance(text, str) for text in texts)):
                 self.reply({"error": "unexpected embedding contract"}, 400)
                 return
+            if fault_file is not None and fault_file.exists():
+                fault = fault_file.read_text()
+                calls[fault] = calls.get(fault, 0) + 1
+                if fault == "unavailable":
+                    self.reply({"error": "fixture provider unavailable"}, 503)
+                elif fault == "empty_embeddings":
+                    self.reply({"embeddings": []})
+                else:
+                    self.reply({"error": "unknown fixture fault"}, 500)
+                return
             if any(len(row.ids) > MATCHED_TOKEN_LIMIT for row in strict.encode_batch(texts)):
                 calls["overflow_rejections"] += 1
                 self.reply({"error": "input length exceeds the context length"}, 400)
@@ -175,10 +185,13 @@ def serve(model_dir, ready_file):
 
 
 @contextmanager
-def onnx_endpoint(root, model_dir):
+def onnx_endpoint(root, model_dir, fault_file=None):
     ready = root / "onnx-port"
+    args = [sys.executable, __file__, "serve", model_dir, ready]
+    if fault_file is not None:
+        args.append(fault_file)
     with (root / "onnx.log").open("w+") as log, subprocess.Popen(
-        [sys.executable, __file__, "serve", model_dir, ready], stdout=log, stderr=log,
+        args, stdout=log, stderr=log,
     ) as proc:
         try:
             deadline = time.monotonic() + 30
@@ -363,7 +376,8 @@ def apply_backfill(python, home, env, store, model_port, digest):
 
 def main():
     if sys.argv[1] == "serve":
-        serve(Path(sys.argv[2]), Path(sys.argv[3]))
+        fault_file = Path(sys.argv[4]) if len(sys.argv) > 4 else None
+        serve(Path(sys.argv[2]), Path(sys.argv[3]), fault_file)
         return
 
     python, port, pid, model_dir, artifacts = sys.argv[1:]

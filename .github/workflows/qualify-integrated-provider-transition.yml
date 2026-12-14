@@ -1,0 +1,171 @@
+name: Fidelis integrated provider transition qualification
+
+on:
+  push:
+    branches: [codex/fidelis-integrated-provider-gate-1214]
+
+permissions:
+  contents: read
+
+jobs:
+  runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: 9e4aa7744d8867516ffcff5b8b10790966a29950
+          path: candidate-source
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: "3.12.13"
+
+      - name: Verify wheel and install the evaluation runtimes
+        run: |
+          work="$RUNNER_TEMP/fidelis-provider"
+          mkdir -p "$work/dist" "$work/model/onnx" receipts
+          wheel="fidelis_memory-0.3.0rc2-py3-none-any.whl"
+          curl --fail --silent --show-error --location --retry 2 --max-time 60 \
+            "https://files.pythonhosted.org/packages/3f/83/aa37f5b7a1bfa70e1fbf9d1466895a207ff9cbbacde3a52046733f2b8b91/$wheel" \
+            -o "$work/dist/$wheel"
+          printf '%s  %s\n' 6281f3b389780a07f7563d2a5a7ce7becfb370097697bb8cdba8548cc719ffca "$wheel" \
+            > receipts/SHA256SUMS.wheels
+          (cd "$work/dist" && sha256sum --check "$GITHUB_WORKSPACE/receipts/SHA256SUMS.wheels")
+          python -m venv "$work/rc"
+          "$work/rc/bin/python" -m pip install "$work/dist/$wheel" \
+            chromadb==1.5.9 mem0ai==2.2.1 ollama==0.6.5
+          "$work/rc/bin/python" -m pip check
+          "$work/rc/bin/python" -m pip list --format=json > receipts/fidelis-dependencies.json
+          python -m venv "$work/onnx"
+          "$work/onnx/bin/python" -m pip install fastembed==0.7.4 onnxruntime==1.24.4
+          "$work/onnx/bin/python" -m pip check
+          "$work/onnx/bin/python" -m pip list --format=json > receipts/onnx-dependencies.json
+
+      - name: Build and verify the immutable candidate wheel
+        run: |
+          work="$RUNNER_TEMP/fidelis-provider"
+          git -C candidate-source rev-parse HEAD | tee receipts/candidate-commit.txt
+          test "$(cat receipts/candidate-commit.txt)" = 9e4aa7744d8867516ffcff5b8b10790966a29950
+          git -C candidate-source diff --exit-code HEAD
+          python -m venv "$work/candidate"
+          "$work/candidate/bin/python" -m pip wheel --no-deps --wheel-dir "$work/candidate-dist" "$GITHUB_WORKSPACE/candidate-source"
+          wheel=fidelis_memory-0.3.0rc2-py3-none-any.whl
+          (cd "$work/candidate-dist" && sha256sum "$wheel") > receipts/SHA256SUMS.candidate-wheel
+          python - "$work/candidate-dist/$wheel" <<'PYTHON' > receipts/candidate-source-verification.json
+          import json
+          import subprocess
+          import sys
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          root = Path("candidate-source")
+          files = subprocess.check_output(
+              ["git", "-C", str(root), "ls-files", "-z", "--", "src/fidelis", "src/cogito"],
+              text=True,
+          ).strip("\0").split("\0")
+          expected = {path.removeprefix("src/"): (root / path).read_bytes()
+                      for path in files if path.endswith(".py")}
+          assert expected
+          with ZipFile(sys.argv[1]) as wheel:
+              actual = {name: wheel.read(name) for name in wheel.namelist()
+                        if name.endswith(".py") and name.split("/")[0] in ("fidelis", "cogito")}
+          assert actual.keys() == expected.keys(), (actual.keys() - expected.keys(),
+                                                     expected.keys() - actual.keys())
+          assert all(actual[name] == expected[name] for name in expected)
+          print(json.dumps({"wheel": Path(sys.argv[1]).name, "source_files_verified": sorted(expected)}))
+          PYTHON
+          "$work/candidate/bin/python" -m pip install "$work/candidate-dist/$wheel" \
+            chromadb==1.5.9 mem0ai==2.2.1 ollama==0.6.5
+          "$work/candidate/bin/python" -m pip check
+          "$work/candidate/bin/python" -m pip list --format=json > receipts/candidate-dependencies.json
+
+      - name: Verify the pinned ONNX weights and preprocessing files
+        run: |
+          work="$RUNNER_TEMP/fidelis-provider"
+          revision=e9b6763023c676ca8431644204f50c2b100d9aab
+          model="https://huggingface.co/nomic-ai/nomic-embed-text-v1.5/resolve/$revision"
+          cd "$work/model"
+          for file in config.json special_tokens_map.json tokenizer.json tokenizer_config.json; do
+            curl --fail --silent --show-error --location --retry 2 --max-time 60 "$model/$file" -o "$file"
+          done
+          test "$(git hash-object config.json)" = "785a8d58b3e2c47f9709d7ac87759a6ac96a106f"
+          test "$(git hash-object special_tokens_map.json)" = "9bbecc17cabbcbd3112c14d6982b51403b264bfa"
+          test "$(git hash-object tokenizer.json)" = "688882a79f44442ddc1f60d70334a7ff5df0fb47"
+          test "$(git hash-object tokenizer_config.json)" = "99ada2882080d1e1f5333a2584c433ded174795c"
+          curl --fail --silent --show-error --location --retry 2 --max-time 240 \
+            "$model/onnx/model_quantized.onnx" -o onnx/model_quantized.onnx
+          printf '%s  %s\n' b4342336debaea79de872370664b0aaeb67dea4605513d00ee236ea871a81f27 \
+            onnx/model_quantized.onnx | sha256sum --check
+          sha256sum config.json special_tokens_map.json tokenizer.json tokenizer_config.json onnx/model_quantized.onnx \
+            > "$GITHUB_WORKSPACE/receipts/SHA256SUMS.onnx"
+
+      - name: Verify the upstream Ollama release
+        run: |
+          work="$RUNNER_TEMP/fidelis-provider"
+          archive=ollama-linux-amd64.tar.zst
+          mkdir -p "$work/ollama"
+          curl --fail --silent --show-error --location --retry 2 --max-time 240 \
+            "https://github.com/ollama/ollama/releases/download/v0.40.22/$archive" \
+            -o "$work/$archive"
+          printf '%s  %s\n' \
+            6145ff43ff5238ad5ff4ddec271f45ab87e6f068dd6be8c288b95417e78c4bc2 "$archive" \
+            > receipts/SHA256SUMS.ollama
+          (cd "$work" && sha256sum --check "$GITHUB_WORKSPACE/receipts/SHA256SUMS.ollama")
+          tar --zstd -xf "$work/$archive" -C "$work/ollama"
+          rm -- "$work/$archive"
+
+      - name: Exercise real retrieval before and after offline backfill
+        run: |
+          work="$RUNNER_TEMP/fidelis-provider"
+          mkdir -p "$work/model-home" "$work/models"
+          cpu_list="$(python -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')"
+          export OLLAMA_HOST=127.0.0.1:18619
+          export OLLAMA_MODELS="$work/models"
+          export OLLAMA_NO_CLOUD=1
+          export OLLAMA_KEEP_ALIVE=10m
+          export OLLAMA_NUM_PARALLEL=1
+          export OLLAMA_MAX_LOADED_MODELS=1
+          export CUDA_VISIBLE_DEVICES=-1
+          export HF_HUB_OFFLINE=1
+          export HF_HUB_DISABLE_TELEMETRY=1
+          export TOKENIZERS_PARALLELISM=false
+          ollama="$work/ollama/bin/ollama"
+          HOME="$work/model-home" taskset --cpu-list "$cpu_list" "$ollama" serve > "$work/ollama.log" 2>&1 &
+          model_pid=$!
+          trap 'cp "$work/ollama.log" receipts/ollama.log; kill "$model_pid" 2>/dev/null || true; wait "$model_pid" || true' EXIT
+          curl --fail --silent --show-error --retry-connrefused --retry 10 --retry-delay 1 \
+            "http://$OLLAMA_HOST/api/version" > receipts/ollama-version.json
+          HOME="$work/model-home" "$ollama" pull nomic-embed-text
+          curl --fail --silent --show-error "http://$OLLAMA_HOST/api/tags" > receipts/ollama-tags.json
+          jq -e '.models[] | select(.name == "nomic-embed-text:latest") |
+            .digest == "0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f"' receipts/ollama-tags.json
+          sha256sum .github/fixtures/evaluate_embedding_provider.py .github/fixtures/verify_mcp_ubuntu.py \
+            .github/fixtures/qualify_provider_transition.py .github/fixtures/observe_provider_transition.py \
+            .github/workflows/qualify-integrated-provider-transition.yml > receipts/SHA256SUMS.scripts
+          timeout 600 taskset --cpu-list "$cpu_list" "$work/onnx/bin/python" \
+            .github/fixtures/qualify_provider_transition.py \
+            --candidate "$work/candidate/bin/python" --legacy "$work/rc/bin/python" \
+            --ollama-port 18619 --ollama-pid "$model_pid" --model-dir "$work/model" \
+            --work "$work" --receipts receipts | tee receipts/provider-transition.json
+          jq -e '.schema == "fidelis-integrated-provider-transition-v1" and
+            .candidate_commit == "9e4aa7744d8867516ffcff5b8b10790966a29950" and
+            (.transitions | length == 2) and
+            (.transitions | all(.fresh_top_five_order_restored == 8)) and
+            (.faults | length == 2)' receipts/provider-transition.json
+
+      - name: Retain fixture receipts
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: fidelis-integrated-provider-transition
+          path: receipts/
+          retention-days: 14
