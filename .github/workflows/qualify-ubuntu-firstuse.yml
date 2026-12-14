@@ -1,0 +1,95 @@
+name: Fidelis first use on Ubuntu
+
+on:
+  push:
+    branches: [codex/fidelis-ubuntu-firstuse-fixture-1214]
+
+permissions:
+  contents: read
+
+jobs:
+  runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: "3.12.13"
+
+      - name: Build and install the approved source wheel
+        run: |
+          work="$RUNNER_TEMP/fidelis-firstuse"
+          source_commit=804b2a833097eda7adef06a8c3c9925ee820a34f
+          mkdir -p receipts "$work/dist" "$work/source"
+          git fetch --depth 1 origin "$source_commit"
+          test "$(git rev-parse FETCH_HEAD)" = "$source_commit"
+          git archive "$source_commit" | tar -x -C "$work/source"
+          printf '%s\n' "$source_commit" > receipts/product-source.txt
+          SOURCE_DATE_EPOCH="$(git show -s --format=%ct "$source_commit")" \
+            python -m pip wheel --no-deps --wheel-dir "$work/dist" "$work/source"
+          (cd "$work/dist" && sha256sum -- fidelis_memory-0.3.0rc2-py3-none-any.whl) \
+            > receipts/SHA256SUMS.wheel
+          cp -- "$work/dist/fidelis_memory-0.3.0rc2-py3-none-any.whl" receipts/
+          (cd receipts && sha256sum --check SHA256SUMS.wheel)
+          python -m venv "$work/runtime"
+          "$work/runtime/bin/python" -m pip install "$work/dist/fidelis_memory-0.3.0rc2-py3-none-any.whl" \
+            chromadb==1.5.9 mem0ai==2.2.1 ollama==0.6.5
+          "$work/runtime/bin/python" -m pip check
+          "$work/runtime/bin/python" -m pip list --format=json > receipts/dependencies.json
+
+      - name: Verify the upstream Ollama release
+        run: |
+          work="$RUNNER_TEMP/fidelis-firstuse"
+          archive=ollama-linux-amd64.tar.zst
+          mkdir -p "$work/ollama"
+          curl --fail --silent --show-error --location --retry 2 --max-time 240 \
+            "https://github.com/ollama/ollama/releases/download/v0.40.22/$archive" \
+            -o "$work/$archive"
+          printf '%s  %s\n' \
+            6145ff43ff5238ad5ff4ddec271f45ab87e6f068dd6be8c288b95417e78c4bc2 "$archive" \
+            > receipts/SHA256SUMS.ollama
+          (cd "$work" && sha256sum --check "$GITHUB_WORKSPACE/receipts/SHA256SUMS.ollama")
+          tar --zstd -xf "$work/$archive" -C "$work/ollama"
+          rm -- "$work/$archive"
+
+      - name: Check isolated demo and doctor from the wheel
+        run: |
+          work="$RUNNER_TEMP/fidelis-firstuse"
+          mkdir -p "$work/proof" "$work/model-home" "$work/models"
+          export OLLAMA_HOST=127.0.0.1:18619
+          export OLLAMA_MODELS="$work/models"
+          export OLLAMA_NO_CLOUD=1
+          export OLLAMA_KEEP_ALIVE=10m
+          export OLLAMA_NUM_PARALLEL=1
+          export OLLAMA_MAX_LOADED_MODELS=1
+          export CUDA_VISIBLE_DEVICES=-1
+          ollama="$work/ollama/bin/ollama"
+          HOME="$work/model-home" "$ollama" serve > "$work/ollama.log" 2>&1 &
+          model_pid=$!
+          trap 'kill "$model_pid" 2>/dev/null || true; wait "$model_pid" || true' EXIT
+          curl --fail --silent --show-error --retry-connrefused --retry 10 --retry-delay 1 \
+            "http://$OLLAMA_HOST/api/version" | tee receipts/ollama-version.json
+          HOME="$work/model-home" "$ollama" pull nomic-embed-text
+          curl --fail --silent --show-error "http://$OLLAMA_HOST/api/tags" > receipts/ollama-tags.json
+          jq --exit-status '.models[] | select(.model == "nomic-embed-text:latest" and .digest == "0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f")' \
+            receipts/ollama-tags.json > /dev/null
+          sha256sum -- .github/fixtures/verify_firstuse_ubuntu.py > receipts/SHA256SUMS.probe
+          timeout 220 "$work/runtime/bin/python" .github/fixtures/verify_firstuse_ubuntu.py \
+            "http://$OLLAMA_HOST" "$work/proof" "$work/ollama.log" \
+            | tee receipts/firstuse.json
+          jq --exit-status '.schema == "fidelis-ubuntu-firstuse-v1"' receipts/firstuse.json
+
+      - name: Retain fixture receipts
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: fidelis-ubuntu-firstuse
+          path: receipts/
+          retention-days: 14
