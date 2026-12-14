@@ -1,9 +1,9 @@
-# Fidelis Memory 0.3.0rc1 reference
+# Fidelis Memory 0.3.0rc2 reference
 
 ## Install and run
 
 ```bash
-python3 -m pip install "fidelis-memory==0.3.0rc1"
+python3 -m pip install "fidelis-memory==0.3.0rc2"
 ollama pull nomic-embed-text
 fidelis init
 fidelis mcp install --client codex
@@ -13,6 +13,22 @@ Use `fidelis-server` for foreground operation. Default HTTP address:
 `http://127.0.0.1:19420`. Both client and server honor `FIDELIS_PORT` before the
 legacy `COGITO_PORT`. The MCP stdio command is `fidelis mcp serve` (or
 `fidelis-mcp`). It discovers tools without loading the memory store.
+
+## Seed acknowledgements
+
+Run one import with `fidelis seed ./notes`. Exit 1 means a failure or ambiguous
+legacy checkpoint. Exit 2 means this run queued writes without other failures.
+Queued records belong to the server replay queue. Check `/stats` for pending
+and dead-letter counts. An unchanged rerun can skip those submissions, so an
+exit of 0 on a later run cannot prove that replay succeeded.
+
+The command serializes writers sharing a home and scopes new checkpoints to
+the server URL. Use distinct homes for different stores behind the same URL.
+When a pre-upgrade acknowledgement lacks a destination, verify the original
+notes, store and queue before using `--force` to allow a repeat submission.
+Already acknowledged items for this destination still skip. Retry an unchanged
+batch to send unconfirmed items. A crash before checkpoint save, a lost
+response or a different curation result can still cause duplicate writes.
 
 ## Record model
 
@@ -167,7 +183,7 @@ to that collection.
 Restore the complete pre-backfill backup with all clients stopped if a rollback
 is required. Restoring the backup also rolls back any writes made since it was
 taken. Keep the temporal sidecar and queue in sync with the store and follow
-the [upgrade and rollback instructions](releases/0.3.0rc1.md#upgrade-and-rollback)
+the [upgrade and rollback instructions](releases/0.3.0rc2.md#upgrade-and-rollback)
 when also changing the installed Fidelis version.
 
 ## Write acknowledgements
@@ -288,7 +304,7 @@ the entire corpus. Without
 BM25 the dense path remains available. Install the extra with:
 
 ```bash
-python3 -m pip install "fidelis-memory[hybrid]==0.3.0rc1"
+python3 -m pip install "fidelis-memory[hybrid]==0.3.0rc2"
 ```
 
 Legacy optional filter/flagship tiers can call configured model endpoints. They
@@ -354,13 +370,13 @@ upgrade; preserve the old environment for rollback. See [SECURITY.md](../SECURIT
 
 ## Native Gemini extension
 
-For stable 0.2.0, follow the [four-tool setup](../README.md#connect-an-agent).
-For the six-tool 0.3.0rc1 preview, run the matching local service and put
+For stable 0.2.1, follow the [four-tool setup](../README.md#connect-an-agent).
+For the six-tool 0.3.0rc2 preview, run the matching local service and put
 `uvx` on your PATH. Use this extension as your only Fidelis registration
 in Gemini.
 
 ```sh
-gemini extensions install https://github.com/hermes-labs-ai/fidelis --ref=v0.3.0rc1
+gemini extensions install https://github.com/hermes-labs-ai/fidelis --ref=v0.3.0rc2
 ```
 
-`gemini-extension.json` pins the same PyPI package as the MCP registry manifest.
+`gemini-extension.json` pins the same PyPI package as this checkout’s server.json. The public MCP Registry stays on stable 0.2.1.
