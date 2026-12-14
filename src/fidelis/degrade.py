@@ -591,13 +591,23 @@ def _replay_budgeted(memory, user_id: str, budget) -> dict:
              "failed": 0, "dead_lettered": 0, "partial": 0}
     if not qdir.exists():
         return stats
-    for qfile in sorted(qdir.glob("*.json")):
+    pending_files = sorted(qdir.glob("*.json"))
+    if pending_files:
+        try:
+            with budget.locked():
+                budget.retained(memory.vector_store)
+        except BudgetHeld:
+            return {**stats, "failed": len(pending_files), "remaining": len(pending_files)}
+    for qfile in pending_files:
         try:
             with budget.locked():
                 if not qfile.exists():  # Another completed source may have settled it.
                     continue
-                budget.retained(memory.vector_store)
-                rec = json.loads(qfile.read_text())
+                rec = budget.read_source(qfile)
+                if not rec:
+                    budget.retire(qfile)
+                    stats["dead_lettered"] += 1
+                    continue
             if rec.get("_budget_owner") not in {None, budget.owner}:
                 continue
             if rec.get("status") == "partial":
@@ -606,22 +616,25 @@ def _replay_budgeted(memory, user_id: str, budget) -> dict:
                 stats["partial"] += 1
                 stats["dead_lettered"] += 1
                 continue
-            # Re-running extraction after any verified earlier mutation could
-            # duplicate or change an accepted subset. Preserve the source and
-            # expose a terminal partial outcome instead.
             previous = budget.prior_actions(memory.vector_store, qfile)
-            if previous and rec.get("kind") != "store":
+            if previous:
                 with budget.locked():
-                    budget.terminal(qfile, previous, "interrupted extraction; inspect accepted IDs before retrying")
-                stats["partial"] += 1
-                stats["dead_lettered"] += 1
+                    if rec.get("kind") == "store" and previous[0]["event"] == "ADD":
+                        budget.complete(memory.vector_store, qfile)
+                        stats["replayed"] += 1
+                    else:
+                        # Re-running extraction could duplicate or change an
+                        # already accepted subset. Keep its original source.
+                        budget.terminal(qfile, previous, "interrupted extraction; inspect accepted IDs before retrying")
+                        stats["partial"] += 1
+                        stats["dead_lettered"] += 1
                 continue
             decision = write_gate.evaluate(str(rec.get("text") or ""), config=_gate_config)
             if not decision.accept:
                 with budget.locked():
                     rec["last_error"] = f"rejected: {decision.reason}"
                     _atomic_write_json(qfile, rec)
-                    _move_to_dead(qfile)
+                    budget.retire(qfile)
                 stats["dead_lettered"] += 1
                 continue
             pending = (rec.get("metadata") or {}).get("_pending_supersedes_check")
@@ -632,7 +645,7 @@ def _replay_budgeted(memory, user_id: str, budget) -> dict:
                     with budget.locked():
                         rec["last_error"] = "rejected: supersession target is absent"
                         _atomic_write_json(qfile, rec)
-                        _move_to_dead(qfile)
+                        budget.retire(qfile)
                     stats["dead_lettered"] += 1
                     continue
             run, audit = budget.guard(memory, source=qfile, verbatim=rec.get("kind") == "store")
@@ -687,7 +700,7 @@ def _replay_budgeted(memory, user_id: str, budget) -> dict:
                 rec["last_error"] = type(exc).__name__
                 _atomic_write_json(qfile, rec)
                 if rec["attempts"] >= MAX_ATTEMPTS:
-                    _move_to_dead(qfile)
+                    budget.retire(qfile)
                     stats["dead_lettered"] += 1
     stats["remaining"] = queued_count()
     return stats

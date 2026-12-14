@@ -10,6 +10,7 @@ import struct
 import tempfile
 import uuid
 from contextlib import contextmanager, nullcontext
+from itertools import chain
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -234,20 +235,28 @@ class StoreBudget:
             yield
 
     def sources(self) -> list[tuple[Path, dict]]:
-        result = []
+        dead = self.queue / "dead"
+        if dead.is_symlink():
+            raise BudgetHeld("dead-letter directory must be owned by the queue")
         try:
-            for path in self.queue.rglob("*.json"):
-                if path.is_symlink() or not path.is_file():
-                    raise ValueError("queue source is not a regular file")
-                rec = json.loads(path.read_text(encoding="utf-8"))
-                if not isinstance(rec, dict) or not all(
-                    isinstance(rec.get(key), str) and rec[key] for key in ("id", "text", "user_id")
-                ):
-                    raise ValueError("queue source is malformed")
-                result.append((path, rec))
-        except (OSError, ValueError) as exc:
+            paths = chain(self.queue.glob("*.json"), dead.glob("*.json"))
+            return [(path, self.read_source(path)) for path in paths]
+        except OSError as exc:
             raise BudgetHeld("retained queue inventory is unavailable") from exc
-        return result
+
+    @staticmethod
+    def read_source(path: Path) -> dict:
+        if path.is_symlink() or not path.is_file():
+            raise BudgetHeld("queue source is not a regular file")
+        try:
+            rec = json.loads(path.read_text(encoding="utf-8"))
+        except ValueError:
+            return {}
+        if (not isinstance(rec, dict)
+                or not all(isinstance(rec.get(key), str) and rec[key] for key in ("id", "text", "user_id"))
+                or not isinstance(rec.get("metadata", {}), (dict, type(None)))):
+            return {}
+        return rec
 
     def check_uncertain(self, store) -> None:
         if not self.uncertain.exists():
@@ -265,13 +274,13 @@ class StoreBudget:
         except Exception as exc:
             raise BudgetHeld("a previous write outcome needs verified readback") from exc
 
-    def retained(self, store) -> int:
+    def retained(self, store, *, sources=None) -> int:
         self.check_uncertain(store)
         try:
             count = store.collection.count()
             if isinstance(count, bool) or not isinstance(count, int) or count < 0:
                 raise ValueError("invalid store count")
-            for _, rec in self.sources():
+            for _, rec in self.sources() if sources is None else sources:
                 # A stable-ID verbatim replay and its source are one logical
                 # record only after exact readback confirms that identity.
                 target = rec.get("_budget_target")
@@ -289,7 +298,7 @@ class StoreBudget:
 
     def _check_pending_id(self, sources, record_id, semantic):
         if record_id is not None and any(
-            old["id"] == record_id and old.get("_budget_owner") == self.owner
+            old.get("id") == record_id and old.get("_budget_owner") == self.owner
             and semantic != _source_semantics(old) for _, old in sources
         ):
             raise IdConflict("pending record ID already holds different evidence")
@@ -311,7 +320,7 @@ class StoreBudget:
             if pending is not None:
                 _sync_directory(self.queue)
                 return pending
-            if self.retained(store) >= self.limit:
+            if self.retained(store, sources=sources) >= self.limit:
                 raise BudgetExceeded("record budget reached; raise max_records or inspect retained data")
             write(rec)
             return rec["id"]
@@ -393,7 +402,13 @@ class StoreBudget:
             rec.setdefault("_budget_history", []).extend(history)
         rec.update(status="partial", actions=actions, last_error=reason)
         _atomic(path, rec)
+        self.retire(path)
+
+    def retire(self, path):
+        """Move a retained source to inspection without replacing a dead letter."""
         dead = self.queue / "dead"
+        if dead.is_symlink():
+            raise BudgetHeld("dead-letter directory must be owned by the queue")
         dead.mkdir(exist_ok=True)
         target = dead / path.name
         try:
@@ -418,7 +433,7 @@ class StoreBudget:
 
     def settle_before_mutation(self, store, record_id, current):
         for path, rec in self.sources():
-            if (path == current or path.parent.name == "dead"
+            if (not rec or path == current or path.parent.name == "dead"
                     or rec.get("_budget_owner") not in {None, self.owner}):
                 continue
             if rec.get("status") == "partial":
@@ -443,6 +458,8 @@ class StoreBudget:
             if not matches:
                 raise BudgetUnavailable("source is not in this queue")
             _, rec = matches[0]
+            if not rec:
+                raise BudgetUnavailable("the selected source is malformed")
             if (path.parent != self.queue / "dead" or rec.get("_budget_owner") != self.owner
                     or not _unapplied_store(rec) or _get(store, rec["id"]) is not None):
                 raise RetainedSource(matches)
@@ -556,7 +573,7 @@ class GuardedStore:
                 duplicate = self.duplicate_check()
                 if duplicate is not None:
                     raise DuplicateRecord(duplicate)
-            occupied = self.budget.retained(self.inner)
+            self.budget.check_uncertain(self.inner)
             new = []
             persisted = {}
             for rid, vector, payload in zip(ids, vectors, payloads):
@@ -580,7 +597,7 @@ class GuardedStore:
                 new.append((rid, vector, payload))
             credit = 1 if self.verbatim and new else 0
             growth = len(new) - credit
-            if growth > 0 and occupied + growth > self.budget.limit:
+            if growth > 0 and self.budget.retained(self.inner) + growth > self.budget.limit:
                 self._refused_ids.update(rid for rid, _, _ in new)
                 raise BudgetExceeded("record budget reached")
             for rid, vector, payload in new:

@@ -371,6 +371,35 @@ def test_curated_seed_can_read_managed_dead_letter(tmp_path):
     assert _curated_dead_letter(result["id"], "other") is None
 
 
+def test_corrupt_legacy_source_retains_its_slot_without_blocking_healthy_replay(tmp_path):
+    memory = memory_for(tmp_path, 2)
+    record_id, _ = queued_source(memory, "A healthy synthetic source awaiting replay.")
+    corrupt = degrade._queue_dir() / "legacy-broken.json"
+    corrupt.write_bytes(b"{truncated")
+    overflow = degrade.safe_add(memory, "Synthetic overflow needs a free slot.", "agent", kind="store")
+    assert overflow["status"] == "rejected" and overflow["reason"] == "budget_exceeded"
+    replay = degrade.replay_queue(memory, "agent")
+    assert replay["replayed"] == replay["dead_lettered"] == 1
+    assert (degrade._dead_dir() / corrupt.name).read_bytes() == b"{truncated"
+    assert not corrupt.exists() and record_id in memory.vector_store.rows
+    assert memory._fidelis_budget.retained(memory.vector_store) == 2
+
+
+def test_interrupted_verbatim_replay_settles_at_capacity_during_outage(tmp_path):
+    memory = memory_for(tmp_path, 1)
+    text = "The synthetic verbatim source already committed before interruption."
+    record_id, source = queued_source(memory, text)
+    run, _ = memory._fidelis_budget.guard(memory, source=source, verbatim=True)
+    degrade._replay_verbatim(run, json.loads(source.read_text()))
+    assert source.exists() and record_id in memory.vector_store.rows
+    memory.embedding_model.fail = True
+
+    replay = degrade.replay_queue(memory, "agent")
+
+    assert replay["replayed"] == 1 and replay["remaining"] == 0
+    assert not source.exists() and memory._fidelis_budget.retained(memory.vector_store) == 1
+
+
 def test_extraction_queue_retains_source_slot_and_terminal_partial(tmp_path):
     memory = memory_for(tmp_path, 2)
     memory.embedding_model.fail = True
