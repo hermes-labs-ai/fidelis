@@ -239,6 +239,19 @@ def _stored_instant(payload: Mapping[str, Any], name: str) -> datetime | None:
         return None
 
 
+def declared_supersedes(payload: Mapping[str, Any]) -> list[str]:
+    raw = payload.get("supersedes_json")
+    if not isinstance(raw, str) or not raw:
+        return []
+    try:
+        ids = json.loads(raw)
+    except ValueError:
+        return []
+    if not isinstance(ids, list):
+        return []
+    return [i for i in ids if isinstance(i, str) and i]
+
+
 class SupersessionIndex:
     """In-memory view: target_id -> [(superseder_id, superseder_recorded_at)].
 

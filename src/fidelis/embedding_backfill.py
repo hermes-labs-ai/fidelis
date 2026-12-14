@@ -8,17 +8,23 @@ import json
 import os
 import re
 import sqlite3
-import stat
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
+from fidelis.chroma_metadata import (
+    CollectionGeneration,
+    OfflineChromaError,
+    collection_generation,
+    database_stamp,
+    decode_sequence,
+    open_metadata,
+)
 from fidelis.store_lease import store_lease
 
 DEFAULT_BATCH_SIZE = 10
@@ -26,15 +32,7 @@ MAX_BATCH_SIZE = 100
 _LOCAL_OLLAMA = "http://127.0.0.1:11434"
 
 
-class BackfillError(RuntimeError):
-    """The target could not be inspected or safely backfilled."""
-
-
-@dataclass(frozen=True)
-class _Generation:
-    collection_id: str
-    segment_id: str
-    sequence: int
+BackfillError = OfflineChromaError
 
 
 @dataclass
@@ -74,85 +72,8 @@ def _validate_ollama_url(value: str) -> None:
         raise ValueError("Ollama URL must use an explicit loopback IP address and port")
 
 
-def _check_journal(db: Path) -> None:
-    for suffix in ("-wal", "-journal"):
-        journal = db.with_name(db.name + suffix)
-        try:
-            pending = journal.stat().st_size > 0
-        except FileNotFoundError:
-            pending = False
-        if pending:
-            raise BackfillError("Chroma has an active SQLite journal; close it cleanly before backfill")
-
-
-@contextmanager
-def _offline_db(store: Path) -> Iterator[tuple[sqlite3.Connection, list[int]]]:
-    # An immutable read never creates journals. The migration caller holds
-    # the exclusive store lease. Startup revalidation is isolated in a child
-    # and rejects any write observed around this scan.
-    db = store / "chroma.sqlite3"
-    stamp = _database_stamp(db)
-    try:
-        with closing(sqlite3.connect(db.as_uri() + "?mode=ro&immutable=1", uri=True)) as con:
-            yield con, stamp
-    except sqlite3.Error as exc:
-        raise BackfillError("unsupported or unreadable Chroma metadata schema") from exc
-    if _database_stamp(db) != stamp:
-        raise BackfillError("Chroma database changed during offline inspection")
-
-
-def _database_stamp(db: Path) -> list[int]:
-    """Scope a receipt to a journal-free file without opening the database."""
-    _check_journal(db)
-    try:
-        info = db.lstat()
-    except FileNotFoundError as exc:
-        raise BackfillError("target must contain an existing local chroma.sqlite3 file") from exc
-    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-        raise BackfillError("target must contain an existing local chroma.sqlite3 file")
-    _check_journal(db)
-    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
-
-
-def _sequence(value: int | bytes | None) -> int:
-    if value is None:
-        return 0
-    if isinstance(value, bytes) and len(value) in (8, 24):
-        return int.from_bytes(value, "big")
-    if isinstance(value, int) and value >= 0:
-        return value
-    raise BackfillError("unsupported Chroma sequence format")
-
-
-def _generation(con: sqlite3.Connection, collection: str) -> _Generation | None:
-    records = con.execute(
-        """
-        SELECT c.id, s.id, m.seq_id
-        FROM collections c JOIN databases d ON c.database_id = d.id
-        JOIN segments s ON s.collection = c.id
-        LEFT JOIN max_seq_id m ON m.segment_id = s.id
-        WHERE c.name = ? AND d.name = 'default_database' AND d.tenant_id = 'default_tenant'
-            AND s.scope = 'METADATA'
-        """,
-        (collection,),
-    ).fetchall()
-    if not records:
-        return None
-    if len(records) != 1:
-        raise BackfillError("ambiguous Chroma metadata segment")
-    collection_id, segment_id, sequence = records[0]
-    sequence = _sequence(sequence)
-    pending = con.execute(
-        "SELECT 1 FROM embeddings_queue WHERE seq_id > ? AND topic LIKE ? LIMIT 1",
-        (sequence, f"%/{collection_id}"),
-    ).fetchone()
-    if pending:
-        raise BackfillError("Chroma metadata is behind its write queue; close the store cleanly")
-    return _Generation(collection_id, segment_id, sequence)
-
-
 def _page(
-    con: sqlite3.Connection, source: _Generation, user_id: str, cursor: int, limit: int,
+    con: sqlite3.Connection, source: CollectionGeneration, user_id: str, cursor: int, limit: int,
 ) -> list[tuple[int, str, str | None]]:
     return con.execute(
         """
@@ -173,7 +94,7 @@ def _checkpoint_path(store: Path, collection_id: str, user_id: str, revision: st
 
 
 def _namespace_generation(
-    con: sqlite3.Connection, collection: _Generation, user_id: str,
+    con: sqlite3.Connection, collection: CollectionGeneration, user_id: str,
 ) -> dict:
     # Chroma updates each row's operation sequence on update/upsert. Bind
     # the checkpoint to the ordered row identities and sequences in its
@@ -191,7 +112,7 @@ def _namespace_generation(
     )
     for row_id, seq_id in rows:
         digest.update(row_id.to_bytes(8, "big", signed=True))
-        digest.update(_sequence(seq_id).to_bytes(24, "big"))
+        digest.update(decode_sequence(seq_id).to_bytes(24, "big"))
     return {
         "collection_id": collection.collection_id,
         "segment_id": collection.segment_id,
@@ -200,7 +121,7 @@ def _namespace_generation(
 
 
 def _snapshot(
-    con: sqlite3.Connection, source: _Generation, index: _Generation | None, user_id: str,
+    con: sqlite3.Connection, source: CollectionGeneration, index: CollectionGeneration | None, user_id: str,
 ) -> dict:
     return {
         "source": _namespace_generation(con, source, user_id),
@@ -360,20 +281,20 @@ def run_embedding_backfill(
     digest = _digest(model_digest)
     revision = OllamaWindows(None, model, model_revision=digest).revision
     with store_lease(store_path, exclusive=True) as store:
-        with _offline_db(store) as (con, database_stamp):
-            source = _generation(con, collection)
+        with open_metadata(store) as (con, database_stamp):
+            source = collection_generation(con, collection)
             if source is None:
                 raise BackfillError("canonical collection does not exist")
             if expected_collection_id and source.collection_id != expected_collection_id:
                 raise BackfillError("target collection ID does not match the expected collection ID")
             index_name = passage_collection_name(source.collection_id, revision)
             checkpoint = _checkpoint_path(store, source.collection_id, user_id, revision)
-            snapshot = _snapshot(con, source, _generation(con, index_name), user_id)
+            snapshot = _snapshot(con, source, collection_generation(con, index_name), user_id)
             saved = _load_checkpoint(checkpoint)
             lexical = LexicalPassages(store, source.collection_id)
             sparse_gap = lexical.gap_generation(user_id)
             native_gap_name = lexical_gap_collection_name(source.collection_id, user_id)
-            native_generation = _generation(con, native_gap_name)
+            native_generation = collection_generation(con, native_gap_name)
             native_gap = native_generation.collection_id if native_generation is not None else None
             has_gap = sparse_gap is not None or native_gap is not None
             restart_gap = has_gap and (
@@ -429,11 +350,11 @@ def run_embedding_backfill(
                 if progress.complete and native_gap is not None:
                     client.delete_collection(name=native_gap_name)
                     native_gap = None
-            with _offline_db(store) as (con, database_stamp):
-                current = _generation(con, collection)
+            with open_metadata(store) as (con, database_stamp):
+                current = collection_generation(con, collection)
                 if current is None:
                     raise BackfillError("canonical collection changed during backfill; retry offline")
-                updated = _snapshot(con, current, _generation(con, index_name), user_id)
+                updated = _snapshot(con, current, collection_generation(con, index_name), user_id)
                 if updated["source"] != snapshot["source"]:
                     raise BackfillError("canonical collection changed during backfill; retry offline")
                 snapshot = updated
@@ -462,11 +383,11 @@ def run_embedding_backfill(
 def _probe_live_generations() -> None:
     """Read generations in a dedicated process that has no Chroma connection."""
     store_path, canonical, derived, user_id = json.load(sys.stdin)
-    with _offline_db(Path(store_path)) as (con, stamp):
-        source = _generation(con, canonical)
+    with open_metadata(Path(store_path)) as (con, stamp):
+        source = collection_generation(con, canonical)
         if source is None:
             return
-        snapshot = _snapshot(con, source, _generation(con, derived), user_id)
+        snapshot = _snapshot(con, source, collection_generation(con, derived), user_id)
     print(json.dumps({"database_stamp": stamp, "snapshot": snapshot}))
 
 
@@ -490,7 +411,7 @@ def _revalidate_generations(
             capture_output=True, text=True, check=True, timeout=1.0,
         )
         checked = json.loads(result.stdout)
-        if checked["database_stamp"] == stamp and _database_stamp(store / "chroma.sqlite3") == stamp:
+        if checked["database_stamp"] == stamp and database_stamp(store / "chroma.sqlite3") == stamp:
             return checked["snapshot"] == saved.snapshot
     except (OSError, BackfillError, subprocess.SubprocessError, KeyError, TypeError, ValueError):
         pass
@@ -513,7 +434,7 @@ def historical_embedding_coverage(store_path: str | Path, index, user_id: str) -
         if not settings.is_persistent or Path(settings.persist_directory).resolve() != store:
             return "legacy_unverified"
         with index._lock:
-            stamp = _database_stamp(store / "chroma.sqlite3")
+            stamp = database_stamp(store / "chroma.sqlite3")
             cached = getattr(index, "_historical_proof", None)
             if cached is None:
                 cached = index._historical_proof = {}
