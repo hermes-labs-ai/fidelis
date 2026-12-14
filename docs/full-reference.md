@@ -1,6 +1,6 @@
 # Fidelis Memory
 
-> **Package release v0.2.0.** Install the Hermes Labs distribution from PyPI
+> **Package release v0.2.1.** Install the Hermes Labs distribution from PyPI
 > as `fidelis-memory`; the import name and CLI remain `fidelis`. The separately
 > versioned Fidelis Scaffold protocol remains v0.1.0 in the API and examples
 > below. The separate PyPI project named `fidelis` is unrelated.
@@ -8,7 +8,7 @@
 ## 60-second quickstart
 
 ```bash
-python3 -m pip install "fidelis-memory==0.2.0"
+python3 -m pip install "fidelis-memory==0.2.1"
 fidelis init                  # installs + starts the service (launchd/systemd)
 fidelis watch ~/notes         # auto-ingests markdown/text, polls for new files
 fidelis mcp install           # wires Claude Code MCP integration
@@ -98,7 +98,7 @@ CI exercises Python 3.10 through 3.14 on Linux and macOS. Direct
 `fidelis-server` launches default `MEM0_TELEMETRY` to `False`, matching the
 generated service configuration and preventing telemetry cleanup from delaying
 graceful process shutdown. Set `MEM0_TELEMETRY=True` explicitly to opt in.
-[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Made by Hermes Labs](https://img.shields.io/badge/made%20by-Hermes%20Labs-purple)](https://hermes-labs.ai)
 
 ---
@@ -240,7 +240,7 @@ Key results:
 **1. Install**
 
 ```bash
-python3 -m pip install "fidelis-memory==0.2.0"
+python3 -m pip install "fidelis-memory==0.2.1"
 ```
 
 **2. Pull Ollama models**
@@ -393,7 +393,7 @@ Query
 
 ```bash
 # Optional dependency for best BM25 fusion (zero deps fallback if absent)
-python3 -m pip install "fidelis-memory[hybrid]==0.2.0"
+python3 -m pip install "fidelis-memory[hybrid]==0.2.1"
 
 # Opt-in: set a filter endpoint (any OpenAI-compatible API)
 export COGITO_FILTER_ENDPOINT=https://dashscope-intl.aliyuncs.com/compatible-mode/v1
@@ -511,7 +511,7 @@ All endpoints return JSON. Server runs on port `19420` by default.
 ### `GET /health`
 
 ```json
-{"status": "ok", "count": 1484, "version": "0.2.0", "calibrated": true, "snapshot": true}
+{"status": "ok", "count": 1484, "version": "0.2.1", "calibrated": true, "snapshot": true}
 ```
 
 Fields: `count` = total memories in store; `calibrated` = vocab_map present; `snapshot` = snapshot.md exists.
@@ -919,4 +919,4 @@ branch coverage.
 
 ## License
 
-MIT
+Apache-2.0

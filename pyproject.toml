@@ -1,13 +1,14 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
 name = "fidelis-memory"
-version = "0.2.0"
+version = "0.2.1"
 description = "Fidelis Memory: faithful agent memory with zero-LLM retrieval by default. By Hermes Labs."
 readme = "README.md"
-license = { text = "MIT" }
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 authors = [
   { name = "Hermes Labs", email = "roli@hermes-labs.ai" },
@@ -47,6 +48,7 @@ dev = ["pytest", "pytest-asyncio", "httpx", "ruff==0.15.22"]
 
 [project.scripts]
 fidelis = "fidelis.cli:main"
+fidelis-memory = "fidelis.cli:main"
 fidelis-server = "fidelis.server:main"
 fidelis-mcp = "fidelis.mcp_server:main"
 fidelis-lpci-server = "fidelis.scaffold_server:main"

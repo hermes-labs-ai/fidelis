@@ -11,7 +11,7 @@ PUBLIC_SURFACES = (
     ROOT / "agents.md",
     ROOT / "docs" / "full-reference.md",
 )
-RELEASE_NOTES = ROOT / "docs" / "releases" / "0.2.0.md"
+RELEASE_NOTES = ROOT / "docs" / "releases" / "0.2.1.md"
 
 
 def _package_version() -> str:
@@ -77,19 +77,15 @@ def test_readme_distinguishes_current_registry_record_from_release_manifest():
     assert package["registryType"] == "pypi"
     assert package["runtimeHint"] == "uvx"
 
-    runtime_args = package["runtimeArguments"]
-    assert runtime_args == [
-        {"type": "named", "name": "--from", "value": package["identifier"]}
+    assert "runtimeArguments" not in package
+    assert package["identifier"] == "fidelis-memory"
+    assert package["packageArguments"] == [
+        {"type": "positional", "value": value} for value in ("mcp", "serve")
     ]
-    package_args = [argument["value"] for argument in package["packageArguments"]]
-    documented_command = " ".join(
-        [
-            package["runtimeHint"],
-            runtime_args[0]["name"],
-            f'"{runtime_args[0]["value"]}=={package["version"]}"',
-            *package_args,
-        ]
-    )
+    documented_command = f'uvx {package["identifier"]}=={package["version"]} mcp serve'
+    scripts = (ROOT / "pyproject.toml").read_text().split("[project.scripts]")[1].split("[")[0]
+    for launcher in ("fidelis", "fidelis-memory"):
+        assert scripts.splitlines().count(f'{launcher} = "fidelis.cli:main"') == 1
 
     if release_registry_url in readme:
         assert "currently registered" in normalized_readme

@@ -1,20 +1,20 @@
 # Is Fidelis Memory a fit?
 
-Fidelis 0.2.0 has one job: let an agent retrieve the original passages from
+Fidelis 0.2.1 has one job: let an agent retrieve the original passages from
 notes you keep on your own machine. The default retrieval path does not call an
 LLM. Your agent still uses its normal model to answer from the retrieved text.
 
 ## Fit matrix
 
-| Your situation | 0.2.0 fit | What you get | Boundary to know |
+| Your situation | 0.2.1 fit | What you get | Boundary to know |
 |---|---|---|---|
 | Solo developer with Markdown notes on macOS or Ubuntu | Yes | Local ingestion, retrieval, and service startup | Ollama and the local embedding model are prerequisites |
 | Codex or Claude Code user who wants memory across sessions | Yes | A supported MCP installation path and recall/orientation tools | The client decides when to call the tools |
 | GitHub Copilot CLI, Gemini CLI, or OpenClaw user | Yes, with the documented client version and setup | A client-owned or native extension registration path with read-back checks | First launch can need dependency-cache warm-up; see the client section in the README |
 | Application author who can call a local HTTP service or Python helper | Yes, for a single-machine deployment | Verbatim passages through the documented local interfaces | APIs remain pre-1.0 and should be version-pinned |
-| User who cannot run Ollama or download the embedding model | No | — | 0.2.0 does not provide a hosted embedding or memory service |
+| User who cannot run Ollama or download the embedding model | No | — | 0.2.1 does not provide a hosted embedding or memory service |
 | Windows-only user | Not yet a supported fit | The Python package may run, but this release does not claim a gate-tested service install | Use a macOS or Ubuntu environment, or help qualify the Windows path |
-| Team needing a shared, centralized memory service | Not yet | — | 0.2.0 is local and single-machine; centralized operation is not a supported contract |
+| Team needing a shared, centralized memory service | Not yet | — | 0.2.1 is local and single-machine; centralized operation is not a supported contract |
 | Team needing per-tenant authorization or managed multi-user isolation | No | — | The `user_id` value is a namespace, not an identity or authorization boundary |
 | Regulated deployment seeking a compliance guarantee | Evaluation required | Local-first defaults can reduce third-party exposure | Fidelis is not a compliance certification; the deployer owns its assessment |
 | Workflow that needs generated summaries instead of source passages | Usually no | Fidelis intentionally returns stored passages without rewriting them | Let the calling agent summarize after retrieval, or use a different memory product |
@@ -30,7 +30,7 @@ Choose another approach when the primary need is a hosted team service,
 cross-tenant authorization, managed compliance, or automatic synthesis of a
 shared knowledge base.
 
-## The supported 0.2.0 path
+## The supported 0.2.1 path
 
 1. Install the pinned `fidelis-memory` distribution.
 2. Run `fidelis init` and add local material with `fidelis watch`.

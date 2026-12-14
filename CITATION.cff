@@ -8,9 +8,9 @@ authors:
     given-names: "Rolando"
     orcid: "https://orcid.org/0009-0005-4896-1112"
     affiliation: "Hermes Labs"
-license: MIT
+license: Apache-2.0
 repository-code: "https://github.com/hermes-labs-ai/fidelis"
-version: "0.2.0"
+version: "0.2.1"
 keywords:
   - "agent memory"
   - "zero-LLM retrieval"

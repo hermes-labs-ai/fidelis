@@ -1,7 +1,7 @@
 ---
 name: fidelis-memory
 description: Use when a turn refers to earlier work, a past decision, a named project, or prior context that is not in the transcript — recall it from the local fidelis store before answering, and write the decision back after the turn settles. Also use when asked to check what is already known about something, or to record a durable fact. Requires a running fidelis-server; the plugin's bundled MCP server provides fidelis_orient, fidelis_recall, fidelis_query, and fidelis_health.
-license: MIT
+license: Apache-2.0
 ---
 
 # fidelis memory workflow

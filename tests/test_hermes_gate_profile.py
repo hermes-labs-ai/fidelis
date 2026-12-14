@@ -112,6 +112,13 @@ def _run_step(root: Path, *, python3: str, launcher_python: str | None, files: l
     launcher = bin_dir / "hermes-gate"
     launcher.unlink(missing_ok=True)
     if launcher_python is not None:
+        # A literal space ends the interpreter token in a Unix shebang.
+        # Keep the selected interpreter on the pinned PATH under a single name.
+        if any(char.isspace() for char in launcher_python):
+            alias = bin_dir / "gate-test-python"
+            alias.unlink(missing_ok=True)
+            alias.symlink_to(launcher_python)
+            launcher_python = "/usr/bin/env gate-test-python"
         launcher.write_text(f"#!{launcher_python}\nraise SystemExit('launcher stub')\n")
         launcher.chmod(0o755)
     # Only the pinned bin dir and Git's own directory: the real ``hermes-gate``
@@ -148,10 +155,16 @@ def test_diff_check_step_runs_under_a_current_python3(gate_repo):
     assert clean.returncode == 0, clean
 
 
-def test_diff_check_step_borrows_the_launcher_interpreter_on_an_old_python3(gate_repo):
+@pytest.mark.parametrize("spaced", [False, True], ids=["host", "path-with-spaces"])
+def test_diff_check_step_borrows_the_launcher_interpreter_on_an_old_python3(gate_repo, spaced):
     old, new = _old_python(), _new_python()
     if old is None or new is None:
         pytest.skip("needs one Python below 3.11 and one at or above it")
+
+    if spaced:
+        interpreter = gate_repo.parent / "gate python"
+        interpreter.symlink_to(new)
+        new = str(interpreter)
 
     dirty = _run_step(gate_repo, python3=old, launcher_python=new, files=["dirty.txt"])
     assert "requires Python 3.11" not in dirty.stderr, dirty
