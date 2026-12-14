@@ -12,7 +12,7 @@ Local memory for Codex, Claude Code, and other agents: save text across sessions
 
 by [Hermes Labs](https://hermes-labs.ai)
 
-[PyPI](https://pypi.org/project/fidelis-memory/) · [Connect an agent](#connect-an-agent) · [0.2.1 documentation](https://github.com/hermes-labs-ai/fidelis/blob/v0.2.1/README.md) · [Preview reference](docs/full-reference.md)
+[PyPI](https://pypi.org/project/fidelis-memory/) · [Connect an agent](#connect-an-agent) · [0.2.2 documentation](https://github.com/hermes-labs-ai/fidelis/blob/v0.2.2/README.md) · [Preview reference](docs/full-reference.md)
 
 </div>
 
@@ -21,7 +21,7 @@ A project summary might say “billing migration rolled back.” The original no
 | Task | Route |
 | --- | --- |
 | Inspect retrieval without installing anything | [Saved browser results](https://hermes-labs.ai/fidelis#trace) |
-| Save and retrieve a local note | [Stable 0.2.1](#try-it-with-one-note), then [connect your agent](#connect-an-agent) |
+| Save and retrieve a local note | [Stable 0.2.2](#try-it-with-one-note), then [connect your agent](#connect-an-agent) |
 | Try correction history and validity dates | [0.3.0rc2 preview](#try-the-030rc2-preview) in a separate setup |
 
 **Try it in your browser.** Can a reader pick the wrong sentence even when the right note ranks first? [Inspect 28 synthetic cases from a saved run](https://hermes-labs.ai/fidelis#trace) and compare the reader’s answers with the source notes. [Open in Colab](https://colab.research.google.com/github/hermes-labs-ai/fidelis/blob/main/examples/when-retrieval-succeeds.ipynb) and run the cells to inspect saved results from an independent memory-bench run with Fidelis 0.2.0. No local installation or model is needed. [Preview the notebook on GitHub](examples/when-retrieval-succeeds.ipynb).
@@ -30,9 +30,9 @@ A project summary might say “billing migration rolled back.” The original no
 
 ## Try it with one note
 
-Run this quickstart only on a setup with no existing Fidelis installation, service, or data. It uses [Fidelis Memory 0.2.1](https://github.com/hermes-labs-ai/fidelis/releases/tag/v0.2.1), the stable release verified for this preview, and requires Python 3.10+, macOS or Ubuntu, and a local [Ollama](https://docs.ollama.com/quickstart) service. Start Ollama if needed (`ollama serve` in a separate terminal). No model API key is required.
+Run this quickstart only on a setup with no existing Fidelis installation, service, or data. It uses [Fidelis Memory 0.2.2](https://github.com/hermes-labs-ai/fidelis/releases/tag/v0.2.2), the stable release, and requires Python 3.10+, macOS or Ubuntu, and a local [Ollama](https://docs.ollama.com/quickstart) service. Start Ollama if needed (`ollama serve` in a separate terminal). No model API key is required.
 
-If Fidelis is already installed, use the documentation for your installed version. To return from `0.3.0rc2` to a prior `0.2.1` installation, follow the [preview rollback instructions](docs/releases/0.3.0rc2.md#upgrade-and-rollback) to restore the previous package environment and the pre-upgrade backups of your store and queue.
+If Fidelis is already installed, use the documentation for your installed version. To return from `0.3.0rc2` to a prior stable installation, follow the [preview rollback instructions](docs/releases/0.3.0rc2.md#upgrade-and-rollback) to restore the previous package environment and the pre-upgrade backups of your store and queue.
 
 **Before you install**, the first command downloads the `nomic-embed-text` embedding model into Ollama’s local model cache. The remaining steps create a virtual environment, register a login service and save notes in the shared `~/.cogito/store` and record paths in `~/.fidelis/watched.json`. Removing the service leaves those files in place.
 
@@ -47,7 +47,7 @@ What this changes on your machine: `fidelis init` installs a per-user background
 ollama pull nomic-embed-text
 python3 -m venv ~/.venvs/fidelis
 source ~/.venvs/fidelis/bin/activate
-python3 -m pip install "fidelis-memory==0.2.1"
+python3 -m pip install "fidelis-memory==0.2.2"
 fidelis init
 
 demo_dir=$(mktemp -d)
@@ -63,12 +63,16 @@ fidelis query "Atlas billing migration retry condition"
 
 `fidelis watch` and `fidelis query` use the background service started by `fidelis init`.
 
-This example uses local Ollama embeddings to find the saved note. Look for both the rollback and the retry condition in the output. For your own files, replace `"$demo_dir"` with a notes directory. If retrieval fails, run `fidelis health` and confirm Ollama has `nomic-embed-text` available. Keep the virtual environment after `fidelis init`; the background service uses it.
+This example uses local Ollama embeddings to find the saved note. Look for both the rollback and the retry condition in the output.
+
+To preview a Markdown import in 0.2.2, run `fidelis seed ./notes --dry-run`. It shows filenames and chunk counts locally, skips unchanged files and leaves the checkpoint untouched. It sends no text to a model or server. Version 0.2.1 could send notes to a configured curator during a dry run.
+
+To save your own files with `fidelis watch`, replace `"$demo_dir"` with a notes directory. If retrieval fails, run `fidelis health` and confirm Ollama has `nomic-embed-text` available. Keep the virtual environment after `fidelis init`; the background service uses it.
 
 ## Connect an agent
 
 Once the note is retrievable locally, install the MCP connection for your client.
-The stable [0.2.1 MCP tools](https://github.com/hermes-labs-ai/fidelis/blob/v0.2.1/src/fidelis/mcp_server.py#L108-L140)
+The stable [0.2.2 MCP tools](https://github.com/hermes-labs-ai/fidelis/blob/v0.2.2/src/fidelis/mcp_server.py#L108-L140)
 return only the first 300 characters of each match in `fidelis_recall` and
 `fidelis_query`. The Atlas example fits. For longer notes, check the original
 before acting. A correction or retry condition can fall outside the excerpt.
@@ -79,16 +83,16 @@ fidelis mcp install --client codex
 fidelis mcp install
 ```
 
-**Gemini CLI on stable 0.2.1** — Keep the local service running and make sure
+**Gemini CLI on stable 0.2.2** — Keep the local service running and make sure
 [uvx](https://docs.astral.sh/uv/) is on your PATH. Choose one way to register
 Fidelis in Gemini. If you already use a manual MCP entry, skip this extension.
 
 ```bash
-gemini extensions install https://github.com/hermes-labs-ai/fidelis --ref v0.2.1
+gemini extensions install https://github.com/hermes-labs-ai/fidelis --ref v0.2.2
 gemini extensions list
 ```
 
-Check for `fidelis` version `0.2.1`. The stable tools are `fidelis_recall`,
+Check for `fidelis` version `0.2.2`. The stable tools are `fidelis_recall`,
 `fidelis_query`, `fidelis_orient`, and `fidelis_health`. The gallery may describe
 the [six-tool preview](docs/full-reference.md#native-gemini-extension), which
 also supports saving and correcting records.
@@ -117,7 +121,7 @@ as in the quickstart. If using a nondefault port, configure `FIDELIS_PORT` for
 both the service and the MCP process. Restart the client after changing its
 configuration.
 
-With `uvx` on the client’s PATH, use the [stable 0.2.1 registry entry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.hermes-labs-ai%2Ffidelis-memory/versions/0.2.2-registry.1).
+With `uvx` on the client’s PATH, use the [stable 0.2.2 registry entry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.hermes-labs-ai%2Ffidelis-memory/versions/0.2.2).
 The distribution name now starts the same CLI as `fidelis`. Existing
 `--from fidelis-memory==0.2.0 fidelis mcp serve` configurations still work.
 On first use, `uvx` downloads the package from PyPI if needed. This starts only
@@ -129,7 +133,7 @@ running. Keep the 0.3.0rc2 preview setup separate.
   "mcpServers": {
     "fidelis": {
       "command": "uvx",
-      "args": ["fidelis-memory==0.2.1", "mcp", "serve"]
+      "args": ["fidelis-memory==0.2.2", "mcp", "serve"]
     }
   }
 }
@@ -144,7 +148,7 @@ before searching.
 
 Restart the client and try: **“Use Fidelis to find my Atlas billing migration note. What must happen before we retry? Quote the relevant text.”**
 
-In 0.2.1, the client gets tools for recall, vector search, service health, and project orientation. The client decides when to call them. The [0.2.1 documentation](https://github.com/hermes-labs-ai/fidelis/blob/v0.2.1/README.md) covers other clients and uninstall commands.
+In 0.2.2, the client gets tools for recall, vector search, service health, and project orientation. The client decides when to call them. The [0.2.2 documentation](https://github.com/hermes-labs-ai/fidelis/blob/v0.2.2/README.md) covers other clients and uninstall commands.
 
 Fidelis has optional extraction and model-assisted routes that can transform or filter inputs. Retrieved text can still be wrong or out of date, and your agent's model provider may see it when answering.
 
@@ -170,4 +174,4 @@ When using Fidelis from this checkout, run `fidelis mcp status --client codex`
 to inspect the saved registration. The [MCP reference](docs/full-reference.md#mcp-contracts)
 covers the six clients, registration states, and next actions.
 
-This checkout and version 0.2.1 are licensed under [Apache-2.0](LICENSE). The published 0.2.0 release uses the [MIT license](https://github.com/hermes-labs-ai/fidelis/blob/v0.2.0/LICENSE). [Hermes Labs](https://hermes-labs.ai) builds agentic infrastructure for autonomous systems.
+This checkout and version 0.2.2 are licensed under [Apache-2.0](LICENSE). The published 0.2.0 release uses the [MIT license](https://github.com/hermes-labs-ai/fidelis/blob/v0.2.0/LICENSE). [Hermes Labs](https://hermes-labs.ai) builds agentic infrastructure for autonomous systems.

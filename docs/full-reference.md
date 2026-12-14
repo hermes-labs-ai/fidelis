@@ -18,10 +18,13 @@ legacy `COGITO_PORT`. The MCP stdio command is `fidelis mcp serve` (or
 
 In 0.3.0rc2, `fidelis seed ./notes --dry-run` lists local file names, chunk
 counts and character counts. It skips network calls, curation, checkpoint
-checks and writes. Counts include previously imported chunks. Earlier
-versions may send notes to a configured curator during a dry run.
+checks and writes. Counts include previously imported chunks.
 
-Run one import with `fidelis seed ./notes`. Exit 1 means a failure or ambiguous
+Stable 0.2.2 also previews locally. It shows filenames and chunk counts,
+skipping unchanged files unless you pass `--force`. It leaves the checkpoint
+untouched. In 0.2.1, a dry run could send notes to a configured curator.
+
+In the preview, run one import with `fidelis seed ./notes`. Exit 1 means a failure or ambiguous
 legacy checkpoint. Exit 2 means this run queued writes without other failures.
 Queued records belong to the server replay queue. Check `/stats` for pending
 and dead-letter counts. An unchanged rerun can skip those submissions, so an
@@ -388,7 +391,7 @@ upgrade; preserve the old environment for rollback. See [SECURITY.md](../SECURIT
 
 ## Native Gemini extension
 
-For stable 0.2.1, follow the [four-tool setup](../README.md#connect-an-agent).
+For stable 0.2.2, follow the [four-tool setup](../README.md#connect-an-agent).
 For the six-tool 0.3.0rc2 preview, run the matching local service and put
 `uvx` on your PATH. Use this extension as your only Fidelis registration
 in Gemini.
@@ -397,4 +400,4 @@ in Gemini.
 gemini extensions install https://github.com/hermes-labs-ai/fidelis --ref=v0.3.0rc2
 ```
 
-`gemini-extension.json` pins the same PyPI package as this checkout’s server.json. The public MCP Registry stays on stable 0.2.1.
+`gemini-extension.json` pins the same PyPI package as this checkout’s server.json. The public MCP Registry stays on stable 0.2.2.
