@@ -9,6 +9,7 @@ import threading
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -210,7 +211,7 @@ def test_first_write_joins_admission_initialization_started_by_a_read(monkeypatc
             assert not holder.write_available
             write = pool.submit(for_write)
             assert write_started.wait(2)
-            with pytest.raises(TimeoutError):
+            with pytest.raises(FutureTimeoutError):
                 write.result(timeout=0.15)
         finally:
             release.set()
