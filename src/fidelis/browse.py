@@ -15,12 +15,11 @@ carry (docs/TIME-AWARE-SPEC.md invariant 3).
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from typing import Any
 
-from fidelis.temporal import format_instant, parse_instant, temporal_status
+from fidelis.temporal import declared_supersedes, format_instant, parse_instant, temporal_status
 
 # Bound on both chain walks in get_record: enough for any realistic
 # correction history while keeping a broken/cyclic declaration graph from
@@ -36,19 +35,6 @@ def _payload_for_user(memory, record_id: str, user_id: str) -> dict[str, Any] | 
     if not payload.get("data") or payload.get("user_id") != user_id:
         return None
     return payload
-
-
-def _declared_supersedes(payload: Mapping[str, Any]) -> list[str]:
-    raw = payload.get("supersedes_json")
-    if not isinstance(raw, str) or not raw:
-        return []
-    try:
-        ids = json.loads(raw)
-    except ValueError:
-        return []
-    if not isinstance(ids, list):
-        return []
-    return [i for i in ids if isinstance(i, str) and i]
 
 
 def _safe_supersession_index(index):
@@ -92,7 +78,7 @@ def _walk_backward(
     the chain that no longer exists, or belongs to another user, is skipped
     rather than fabricated.
     """
-    frontier = _declared_supersedes(start_payload)
+    frontier = declared_supersedes(start_payload)
     visited: set[str] = set()
     collected: list[dict[str, Any]] = []
     hops = 0
@@ -109,7 +95,7 @@ def _walk_backward(
             collected.append(
                 _render_chain_entry(payload, target_id, supersession=supersession, now=now)
             )
-            next_frontier.extend(_declared_supersedes(payload))
+            next_frontier.extend(declared_supersedes(payload))
         frontier = next_frontier
     return _sort_chain(collected, newest_last=False)
 

@@ -170,6 +170,8 @@ The [LongMemEval-S retrieval run](bench/DEFAULT-RETRIEVAL-METHODOLOGY.md) measur
 
 [Preview reference](docs/full-reference.md) · [Upgrade notes](docs/releases/0.3.0rc2.md) · [Contribute](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
 
+This checkout also provides [offline corpus inspection, backup, and recovery](docs/full-reference.md#inspect-back-up-and-recover-a-local-corpus).
+
 When using Fidelis from this checkout, run `fidelis mcp status --client codex`
 to inspect the saved registration. The [MCP reference](docs/full-reference.md#mcp-contracts)
 covers the six clients, registration states, and next actions.
