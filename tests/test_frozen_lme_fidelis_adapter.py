@@ -105,6 +105,8 @@ def runtime(tmp_path, monkeypatch):
                             hits = [{"text": "user: unrelated synthetic text"}]
                         elif data["text"] == "unknown id":
                             hits = [{**records[0], "id": "unknown"}]
+                        elif data["text"] == "swapped text":
+                            hits = [{**records[0], "text": records[1]["text"]}]
                         else:
                             hits = records.copy()
                         if data["text"] == "generation check":
@@ -330,8 +332,9 @@ def test_same_chunks_and_opt_in_span_payload(tmp_path, runtime):
 
     state = tmp_path / "chunks"
     state.mkdir()
-    canonical = _session("s1", "hello " * 800)
+    canonical = _session("s1", "hello " * 400 + "world " * 400)
     chunks = session_chunks(canonical)
+    assert chunks[0].text != chunks[1].text
     adapter = fidelis_adapter.create(
         state, {**runtime, "ingest_mode": "session-chunks", "packing_mode": "matched-spans"}
     )
@@ -340,6 +343,8 @@ def test_same_chunks_and_opt_in_span_payload(tmp_path, runtime):
         assert report.indexed_sessions == 1
         assert report.details["writes_confirmed"] == len(chunks) >= 2
         assert adapter.search("canonical", "2024-02-29T03:04", 5) == chunks
+        with pytest.raises(RuntimeError, match="changed the canonical text"):
+            adapter.search("swapped text", "2024-02-29T03:04", 5)
         hits = adapter.search("valid span", "2024-02-29T03:04", 5)
         assert hits[0] == Hit(chunks[0].text[-4:], chunks[0].source_ids, chunks[0].date)
         assert hits[1:] == chunks[1:]
