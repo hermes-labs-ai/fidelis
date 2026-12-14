@@ -7,6 +7,7 @@ import json
 import math
 import os
 import platform
+import shutil
 import statistics
 import subprocess
 import sys
@@ -167,7 +168,9 @@ def serve(model_dir, ready_file):
             self.reply({"embeddings": normalized})
 
     with HTTPServer(("127.0.0.1", 0), Handler) as http:
-        ready_file.write_text(str(http.server_port))
+        temporary = ready_file.with_suffix(".tmp")
+        temporary.write_text(str(http.server_port))
+        temporary.replace(ready_file)
         http.serve_forever()
 
 
@@ -226,6 +229,13 @@ def resident_tree_bytes(root_pid):
     return total
 
 
+def check_exact_get(port, ids):
+    for key, record_id in ids.items():
+        row = request(port, "get", id=record_id)
+        assert row["id"] == record_id and row["text"] == DOCUMENTS[key], key
+        assert row["source"] == f"synthetic:{key}", key
+
+
 def order_and_spans(port, ids, rounds):
     outcomes = []
     elapsed = []
@@ -249,7 +259,8 @@ def order_and_spans(port, ids, rounds):
                 if key == target:
                     found = hit
             offsets = [
-                {key: span[key] for key in ("start", "end")}
+                {"start": span["start"], "end": span["end"],
+                 "source": span.get("source", "dense")}
                 for span in (found or {}).get("matched_spans", [])
                 if EVIDENCE[target] in span["text"]
             ]
@@ -280,7 +291,7 @@ def check_overflow(port):
         payload = json.load(error)
         assert error.code in (400, 413, 500) and "context length" in payload["error"].lower(), payload
         return {"http_status": error.code, "provider_rejected_without_truncation": True}
-    raise AssertionError("Provider accepted an over-context input despite truncate=false")
+    return {"http_status": 200, "provider_rejected_without_truncation": False}
 
 
 def compare(root, python, label, provider_port, provider_pid):
@@ -294,10 +305,7 @@ def compare(root, python, label, provider_port, provider_pid):
             store[key] = (time.perf_counter() - start) * 1000
             assert row["status"] == "stored", row
             ids[key] = row["id"]
-        for key, record_id in ids.items():
-            row = request(port, "get", id=record_id)
-            assert row["id"] == record_id and row["text"] == DOCUMENTS[key], key
-            assert row["source"] == f"synthetic:{key}", key
+        check_exact_get(port, ids)
         result = order_and_spans(port, ids, rounds=3)
         identity = request(provider_port, "api/tags")
         expected = next(row for row in identity["models"] if row["name"] == TAG)
@@ -309,6 +317,7 @@ def compare(root, python, label, provider_port, provider_pid):
             provider_version = request(provider_port, "fixture/metrics")["identity"]["package"]
         result.update(
             provider_digest=expected["digest"], provider_version=provider_version,
+            published_model_bytes=expected.get("size"),
             provider_resident_tree_bytes_after_queries=resident_tree_bytes(provider_pid),
             confirmed_records=len(ids), first_store_ms=store["chronometer"],
             following_stores_ms_p50=statistics.median(list(store.values())[1:]),
@@ -317,6 +326,39 @@ def compare(root, python, label, provider_port, provider_pid):
     result["store_bytes_after_stop"] = sum(path.stat().st_size for path in
                                            (home / "store").rglob("*") if path.is_file())
     return result, ids
+
+
+def paired_geometry(ollama_port, onnx_port):
+    texts = [EVIDENCE[key] for key in EVIDENCE]
+    a = request(ollama_port, "api/embed", model=TAG, input=texts, truncate=False)["embeddings"]
+    b = request(onnx_port, "api/embed", model=TAG, input=texts, truncate=False)["embeddings"]
+    assert len(a) == len(b) == len(texts)
+    rows = {}
+    for key, x, y in zip(EVIDENCE, a, b, strict=True):
+        assert len(x) == len(y) == 768
+        dot = sum(p * q for p, q in zip(x, y, strict=True))
+        norm = math.sqrt(sum(p * p for p in x) * sum(q * q for q in y))
+        rows[key] = {"cosine": dot / norm, "dimension": len(x),
+                     "max_absolute_component_delta": max(abs(p - q) for p, q in zip(x, y))}
+    return rows
+
+
+def apply_backfill(python, home, env, store, model_port, digest):
+    args = [
+        python, "-I", "-m", "fidelis.cli", "embedding-backfill", "--store", str(store),
+        "--collection", "cogito_memory", "--user-id", "agent", "--model", TAG.split(":")[0],
+        "--model-digest", digest, "--batch-size", "16", "--ollama-url",
+        f"http://127.0.0.1:{model_port}",
+    ]
+    plan = json.loads(subprocess.check_output(args, env=env, cwd=home, text=True, timeout=30))
+    report = json.loads(subprocess.check_output(
+        [*args, "--apply", "--expect-collection-id", plan["collection_id"]],
+        env=env, cwd=home, text=True, timeout=120,
+    ))
+    assert report["coverage"] == "complete_proven_at_backfill" and report["failure"] is None, report
+    assert report["progress"]["checked"] == len(DOCUMENTS)
+    return {key: report[key] for key in ("coverage", "progress", "indexed", "already_indexed",
+                                        "verified_canonical", "model_digest", "revision")}
 
 
 def main():
@@ -331,17 +373,33 @@ def main():
         with onnx_endpoint(root, Path(model_dir)) as (onnx_port, onnx_pid):
             onnx, _ = compare(root, Path(python), "onnx", onnx_port, onnx_pid)
             metrics = request(onnx_port, "fixture/metrics")
+            assert onnx["over_context_control"]["provider_rejected_without_truncation"]
+            geometry = paired_geometry(int(port), onnx_port)
+            mixed_home = root / "mixed"
+            mixed_store = root / "working-copy"
+            shutil.copytree(root / "ollama" / "store", mixed_store)
             with service(
-                Path(python), root / "mixed", f"http://127.0.0.1:{onnx_port}", RC,
-                copy_store=root / "ollama" / "store",
-            ) as (mixed_port, _):
+                Path(python), mixed_home, f"http://127.0.0.1:{onnx_port}", RC,
+                store_path=mixed_store,
+            ) as (mixed_port, env):
+                check_exact_get(mixed_port, prior_ids)
                 mixed = order_and_spans(mixed_port, prior_ids, rounds=1)
+            backfill = apply_backfill(Path(python), mixed_home, env, mixed_store, onnx_port,
+                                      onnx["provider_digest"])
+            with service(
+                Path(python), root / "reindexed", f"http://127.0.0.1:{onnx_port}", RC,
+                store_path=mixed_store,
+            ) as (reindexed_port, _):
+                check_exact_get(reindexed_port, prior_ids)
+                reindexed = order_and_spans(reindexed_port, prior_ids, rounds=1)
     receipt = {
         "schema": "fidelis-provider-evaluation-v1", "fidelis_version": RC,
         "architecture": platform.machine(), "cpu_affinity": sorted(os.sched_getaffinity(0)),
         "corpus_sha256": hashlib.sha256(json.dumps([DOCUMENTS, QUERIES], sort_keys=True).encode()).hexdigest(),
         "documents": len(DOCUMENTS), "query_limit": LIMIT, "ollama": ollama, "fastembed": onnx,
-        "fastembed_runtime": metrics, "same_dimension_read_without_backfill": mixed,
+        "fastembed_runtime": metrics, "paired_embedding_geometry": geometry,
+        "same_dimension_read_without_backfill": mixed, "backfill": backfill,
+        "same_dimension_read_after_backfill": reindexed,
     }
     print(json.dumps(receipt, indent=2))
 

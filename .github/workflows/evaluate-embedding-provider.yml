@@ -111,7 +111,10 @@ jobs:
             "$work" | tee receipts/provider-evaluation.json
           jq -e '.schema == "fidelis-provider-evaluation-v1" and
             .ollama.confirmed_records == 10 and .fastembed.confirmed_records == 10 and
-            .ollama.n == 8 and .fastembed.n == 8' receipts/provider-evaluation.json
+            .ollama.n == 8 and .fastembed.n == 8 and
+            .backfill.coverage == "complete_proven_at_backfill" and
+            .backfill.progress.checked == 10 and .same_dimension_read_after_backfill.n == 8' \
+            receipts/provider-evaluation.json
 
       - name: Retain fixture receipts
         if: always()

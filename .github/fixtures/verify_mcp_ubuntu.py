@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 import socket
 import subprocess
 import sys
@@ -38,12 +37,11 @@ def request(port, route, **data):
 
 
 @contextmanager
-def service(python, home, model_url, version, *, copy_store=None):
+def service(python, home, model_url, version, *, store_path=None):
     home.mkdir()
-    if copy_store is not None:
-        shutil.copytree(copy_store, home / "store")
+    store = home / "store" if store_path is None else store_path
     config = home / "config.json"
-    config.write_text(json.dumps({"store_path": str(home / "store"), "ollama_url": model_url}))
+    config.write_text(json.dumps({"store_path": str(store), "ollama_url": model_url}))
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
