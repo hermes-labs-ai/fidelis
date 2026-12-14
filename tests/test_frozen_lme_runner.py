@@ -1,7 +1,11 @@
 """Synthetic tests for data boundaries, graded checkpoints and fair comparison."""
 
 from dataclasses import dataclass
+from io import BytesIO
+import json
+from math import hypot
 from types import SimpleNamespace
+from urllib.error import HTTPError
 
 import pytest
 
@@ -269,6 +273,48 @@ def test_dense_baseline_rejects_model_drift(monkeypatch, change_timing):
     with pytest.raises(ValueError, match="model differs from the frozen identity"):
         adapter.search(question.question, question.date, 2)
     assert len(calls) == (2 if change_timing == "during query" else 1)
+
+
+@pytest.mark.parametrize("overflow", [
+    "the input length exceeds the context length",
+    "input length exceeds maximum context length",
+])
+def test_dense_baseline_keeps_one_vector_per_chunk_after_context_overflow(monkeypatch, overflow):
+    calls = []
+    vectors = {"left!": [1.0, 0.0], "right!": [0.0, 1.0], "first": [0.0, 1.0], "last": [1.0, 0.0]}
+
+    def request(self, path, body=None):
+        if path == "/api/tags":
+            return {"models": [{"name": self.model, "digest": NOMIC_DIGEST}]}
+        assert path == "/api/embed" and body["truncate"] is False
+        block = body["input"]
+        calls.append(block)
+        if "left!right!" in block:
+            message = json.dumps({"error": overflow}).encode()
+            raise HTTPError(self.origin + path, 400, "Bad Request", {}, BytesIO(message))
+        return {"embeddings": [vectors[text] for text in block]}
+
+    monkeypatch.setattr(Baseline, "_request", request)
+    result = Baseline("dense", {})._embed(["first", "left!right!", "last"])
+    assert result[0].tolist() == [0, 1] and result[2].tolist() == [1, 0]
+    assert result[1].tolist() == pytest.approx([5 / hypot(5, 6), 6 / hypot(5, 6)])
+    assert calls[0] == ["first", "left!right!", "last"]
+    assert calls[-1] == ["last"]
+
+
+def test_dense_baseline_does_not_retry_unrelated_bad_requests(monkeypatch):
+    calls = []
+
+    def request(self, path, body=None):
+        if path == "/api/tags":
+            return {"models": [{"name": self.model, "digest": NOMIC_DIGEST}]}
+        calls.append(body["input"])
+        raise HTTPError(self.origin + path, 400, "Bad Request", {}, BytesIO(b'{"error":"invalid input type"}'))
+
+    monkeypatch.setattr(Baseline, "_request", request)
+    with pytest.raises(HTTPError, match="Bad Request"):
+        Baseline("dense", {})._embed(["left", "right"])
+    assert calls == [["left", "right"]]
 
 
 def test_preflight_exercises_each_arm_in_disposable_state(tmp_path, monkeypatch):

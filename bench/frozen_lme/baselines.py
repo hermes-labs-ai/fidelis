@@ -4,6 +4,7 @@ from collections import Counter
 import json
 import math
 import re
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
@@ -51,6 +52,21 @@ def _terms(text: str) -> list[str]:
     return _WORD.findall(text.casefold())
 
 
+def _context_overflow(error: HTTPError) -> bool:
+    if error.code not in {400, 413, 500}:
+        return False
+    try:
+        with error:
+            result = json.loads(error.read(4096))
+    except (ValueError, OSError):
+        return False
+    message = result.get("error") if isinstance(result, dict) else None
+    return isinstance(message, str) and message in {
+        "input length exceeds maximum context length",
+        "the input length exceeds the context length",
+    }
+
+
 class Baseline:
     def __init__(self, mode: str, config: dict):
         self.mode = mode
@@ -90,11 +106,9 @@ class Baseline:
         with self.opener.open(request, timeout=120) as response:
             return json.load(response)
 
-    def _embed(self, texts: list[str]):
-        vectors = []
-        for start in range(0, len(texts), 32):
-            block = texts[start : start + 32]
-            self._verify_model()
+    def _embed_block(self, block: list[str]):
+        self._verify_model()
+        try:
             result = self._request(
                 "/api/embed",
                 {
@@ -103,10 +117,31 @@ class Baseline:
                     "truncate": False,
                 },
             )
-            self._verify_model()
-            if len(result["embeddings"]) != len(block):
-                raise ValueError("Ollama returned an incomplete embedding batch")
-            vectors.extend(result["embeddings"])
+        except HTTPError as error:
+            if not _context_overflow(error):
+                raise
+            if len(block) > 1:
+                mid = len(block) // 2
+                return [*self._embed_block(block[:mid]), *self._embed_block(block[mid:])]
+            text = block[0]
+            mid = len(text) // 2
+            if not mid:
+                raise
+            left, right = text[:mid], text[mid:]
+            fragments = [*self._embed_block([left]), *self._embed_block([right])]
+            return [self.np.average(fragments, axis=0, weights=[len(left), len(right)])]
+        self._verify_model()
+        vectors = self.np.asarray(result["embeddings"], dtype=self.np.float32)
+        if vectors.ndim != 2 or len(vectors) != len(block):
+            raise ValueError("Ollama returned an incomplete embedding batch")
+        if not self.np.isfinite(vectors).all() or not self.np.any(vectors, axis=1).all():
+            raise ValueError("Ollama returned an invalid embedding")
+        return list(vectors)
+
+    def _embed(self, texts: list[str]):
+        vectors = []
+        for start in range(0, len(texts), 32):
+            vectors.extend(self._embed_block(texts[start : start + 32]))
         matrix = self.np.asarray(vectors, dtype=self.np.float32)
         norms = self.np.linalg.norm(matrix, axis=1, keepdims=True)
         if not self.np.isfinite(matrix).all() or (norms <= 0).any():
