@@ -581,4 +581,4 @@ follow the [upgrade instructions](releases/0.3.0.md#upgrade-and-rollback).
 gemini extensions install https://github.com/hermes-labs-ai/fidelis --ref=v0.3.0
 ```
 
-The Gemini extension and MCP Registry manifests pin the 0.3.0 PyPI package.
+Both `gemini-extension.json` and `server.json` pin the 0.3.0 PyPI package.
