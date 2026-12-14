@@ -203,6 +203,13 @@ def _serve(config_path: str, listener_fd: str, ready_fd: str) -> None:
             ready.write(json.dumps({"error": f"{type(exc).__name__}: {exc}"}))
             return
         ready.close()
+
+        def shutdown_on_parent_exit():
+            # Only the harness holds the writer. EOF also arrives when it is killed.
+            sys.stdin.buffer.read(1)
+            httpd.shutdown()
+
+        threading.Thread(target=shutdown_on_parent_exit, daemon=True).start()
         httpd.serve_forever()
 
 
@@ -284,7 +291,7 @@ class FidelisAdapter:
                         ],
                         cwd=self._state,
                         env=env,
-                        stdin=subprocess.DEVNULL,
+                        stdin=subprocess.PIPE,
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
                         pass_fds=(listener_fd, ready_write),
@@ -351,6 +358,8 @@ class FidelisAdapter:
             if accepted != len(hits):
                 rejected.append(session.source_id)
 
+        if reasons["queued"] and infrastructure_error is None:
+            infrastructure_error = f"{reasons['queued']} write(s) queued without confirmation"
         return IndexReport(
             indexed,
             tuple(rejected),
@@ -414,13 +423,17 @@ class FidelisAdapter:
             span_hits += bool(spans)
             record_id = memory.get("id")
             matches = self._by_text.get(text, [])
-            if record_id:
+            if record_id is not None:
                 source = self._by_id.get(record_id)
-                if source and source not in matches:
+                if source is None:
+                    raise RuntimeError("Fidelis returned a record ID outside the acknowledged corpus")
+                if source not in matches:
                     raise RuntimeError("Fidelis changed the canonical text of a returned record")
             else:
                 # Stable 0.2.0 returns only text. Never award multiple session
                 # IDs to one hit when identical text cannot identify its source.
+                if not matches:
+                    raise RuntimeError("Fidelis returned text outside the acknowledged corpus")
                 source = matches[0] if len(matches) == 1 else None
             if self._packing_mode == "matched-spans" and spans:
                 text = "\n".join(span["text"] for span in spans)
@@ -433,6 +446,7 @@ class FidelisAdapter:
 
     def close(self) -> None:
         if self._process is not None:
+            self._process.stdin.close()
             if self._process.poll() is None:
                 self._process.terminate()
             try:

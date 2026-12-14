@@ -54,8 +54,10 @@ version and direct runtime dependency versions. If a run stops during a
 checkpoint write, rerun the same command to resume from the last complete
 entry.
 
-The summary keeps error rows in the QA denominator and
-withholds paired inference if an arm in the comparison family had errors.
+The runner verifies the local reader and judge model digests around every
+completion. The summary keeps error rows in the QA denominator and withholds
+paired inference if an arm in the comparison family had errors. Fidelis
+writes that remain queued count as infrastructure errors.
 It also reports source-aware retrieval, abstention and timings. The published corpus includes
 same-day timestamp inversions. `--corpus strict-as-of` measures the cutoff
 sensitivity separately with the same settings. The `scale` command measures
