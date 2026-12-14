@@ -871,8 +871,8 @@ def main():
     p_mcp_install.add_argument("--client", choices=("claude", "codex", "cursor", "copilot", "gemini", "openclaw"), default="claude",
                                help="MCP client to configure (default: claude)")
     p_mcp_install.add_argument("--settings",
-                               help="Config file to edit: Claude Code settings.local.json "
-                                    "(default ~/.claude/settings.local.json) or Copilot CLI mcp-config.json "
+                               help="Config file to edit: explicit Claude MCP JSON "
+                                    "(default: register through Claude Code at user scope) or Copilot CLI mcp-config.json "
                                     "(default ~/.copilot/mcp-config.json, or $COPILOT_HOME), or Cursor mcp.json "
                                     "(default ~/.cursor/mcp.json). For OpenClaw this "
                                     "is the config the delegated openclaw CLI writes, via $OPENCLAW_CONFIG_PATH "
@@ -882,13 +882,14 @@ def main():
                                     "user (~/.gemini/settings.json, the fidelis default) or "
                                     "project (./.gemini/settings.json)")
     p_mcp_install.add_argument("--force", action="store_true",
-                               help="Overwrite an existing 'fidelis' entry even if it doesn't look like ours")
+                               help="Overwrite an existing 'fidelis' entry even if it doesn't look like ours. "
+                                    "Native Claude user-scope conflicts must be resolved in Claude Code.")
     p_mcp_install.set_defaults(func=lambda a: sys.exit(_cmd_mcp_install(a)))
     p_mcp_uninstall = mcp_sub.add_parser("uninstall", help="Remove the fidelis MCP server from an agent client")
     p_mcp_uninstall.add_argument("--client", choices=("claude", "codex", "cursor", "copilot", "gemini", "openclaw"), default="claude",
                                  help="MCP client to configure (default: claude)")
     p_mcp_uninstall.add_argument("--settings",
-                                 help="Config file to edit (Claude Code settings.local.json, Copilot CLI "
+                                 help="Config file to edit (explicit Claude MCP JSON, Copilot CLI "
                                       "mcp-config.json, Cursor mcp.json, or OpenClaw openclaw.json)")
     p_mcp_uninstall.add_argument("--scope", choices=("user", "project"), default=None,
                                  help="Gemini CLI only: which settings.json to remove from "

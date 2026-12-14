@@ -1,6 +1,7 @@
 """Wire fidelis into a supported agent client's MCP configuration.
 
-Claude Code configuration is edited atomically with a backup. Codex
+Claude Code user-scope changes use the native ``claude mcp`` CLI. Explicit
+Claude MCP JSON files are edited atomically with a backup. Codex
 configuration is delegated to the supported ``codex mcp`` CLI so the desktop
 app, CLI, and IDE extension share the same registered server. GitHub Copilot
 CLI configuration is edited atomically with a backup in the documented
@@ -80,7 +81,7 @@ def _backup(path: Path) -> Path:
     raise OSError(f"could not allocate an unused backup name for {path}")
 
 
-DEFAULT_SETTINGS = Path.home() / ".claude" / "settings.local.json"
+DEFAULT_SETTINGS = Path.home() / ".claude.json"
 MCP_SERVER_NAME = "fidelis"
 COPILOT_MCP_CONFIG_NAME = "mcp-config.json"
 OPENCLAW_CONFIG_NAME = "openclaw.json"
@@ -1465,6 +1466,79 @@ def _status_json_servers(path: Path, *, allow_comments: bool = False) -> dict:
     return config.get("mcpServers", {})
 
 
+def _claude_user_config_path() -> Path:
+    config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
+    return Path(config_dir) / ".claude.json" if config_dir else DEFAULT_SETTINGS
+
+
+def _claude_entry_matches(entry: object) -> bool:
+    return (
+        isinstance(entry, dict)
+        and _status_native_stdio(entry)
+        and entry.get("command") == sys.executable
+        and entry.get("args") == [str(MCP_SERVER_FILE)]
+    )
+
+
+def _claude_user_state() -> str:
+    # `claude mcp get` can start a server for a health check. Read only the
+    # documented user-scope registration, with no native command or probe.
+    return _status_entry(_status_json_servers(_claude_user_config_path()), _claude_entry_matches)
+
+
+def _cmd_claude_user_registration(*, install: bool) -> int:
+    action = "add" if install else "remove"
+    desired = "configured" if install else "absent"
+    try:
+        state = _claude_user_state()
+    except (OSError, ValueError, RuntimeError):
+        print("error: could not read Claude Code user MCP configuration", file=sys.stderr)
+        return 1
+    if state == desired:
+        print(f"Claude Code user MCP server '{MCP_SERVER_NAME}': {desired}; nothing to change")
+        return 0
+    if state == "conflict":
+        print(
+            f"error: Claude Code user MCP server '{MCP_SERVER_NAME}' differs from this installation. "
+            "Review it in Claude Code. If you own the entry and intend to remove it, run "
+            f"claude mcp remove --scope user {MCP_SERVER_NAME}.",
+            file=sys.stderr,
+        )
+        return 1
+
+    binary = shutil.which("claude")
+    if not binary:
+        print("error: Claude Code CLI not found on PATH", file=sys.stderr)
+        return 1
+    command = [binary, "mcp", action, "--scope", "user", MCP_SERVER_NAME]
+    if install:
+        if not MCP_SERVER_FILE.is_file():
+            print("error: bundled Fidelis MCP server not found; reinstall Fidelis", file=sys.stderr)
+            return 1
+        command.extend(["--transport", "stdio", "--", sys.executable, str(MCP_SERVER_FILE)])
+
+    try:
+        result = subprocess.run(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=30,
+            check=False,
+        )
+        confirmed = result.returncode == 0 and _claude_user_state() == desired
+    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
+        confirmed = False
+    if not confirmed:
+        print(
+            f"error: could not confirm Claude Code MCP {action}; run fidelis mcp status --client claude",
+            file=sys.stderr,
+        )
+        return 1
+    print(f"Claude Code user MCP server '{MCP_SERVER_NAME}': {desired}")
+    return 0
+
+
 def _mcp_status_state(args, client: str) -> str:
     """Inspect registration only. Never invoke installation or a server probe."""
     settings = getattr(args, "settings", None)
@@ -1473,6 +1547,8 @@ def _mcp_status_state(args, client: str) -> str:
         return "unavailable"
     if settings and client in ("codex", "gemini"):
         return "unavailable"
+    if client == "claude" and not settings:
+        return _claude_user_state()
     if client == "codex":
         binary = _codex_cli()
         if not binary:
@@ -1523,8 +1599,7 @@ def _mcp_status_state(args, client: str) -> str:
     if client == "copilot":
         path = copilot_config_path(settings)
     else:
-        default = CURSOR_SETTINGS if client == "cursor" else DEFAULT_SETTINGS
-        path = Path(settings).expanduser() if settings else default
+        path = Path(settings).expanduser() if settings else CURSOR_SETTINGS
     local_types = ("stdio", "local") if client == "copilot" else ("stdio",)
     return _status_entry(
         _status_json_servers(path),
@@ -1577,7 +1652,9 @@ def cmd_mcp_install(args) -> int:
     if client == "cursor":
         return _cmd_cursor_install(args)
 
-    settings_path = Path(args.settings).expanduser() if args.settings else DEFAULT_SETTINGS
+    if not args.settings:
+        return _cmd_claude_user_registration(install=True)
+    settings_path = Path(args.settings).expanduser()
 
     if not MCP_SERVER_FILE.exists():
         print(
@@ -1615,8 +1692,6 @@ def cmd_mcp_install(args) -> int:
         if "fidelis" not in existing_blob and "mcp_server.py" not in existing_blob:
             print(
                 f"error: an entry named '{MCP_SERVER_NAME}' already exists in mcpServers\n"
-                f"  command: {existing_cmd}\n"
-                f"  args: {existing.get('args', [])}\n"
                 f"  refusing to overwrite. Use --force to replace, or pick a different name.",
                 file=sys.stderr,
             )
@@ -1657,7 +1732,9 @@ def cmd_mcp_uninstall(args) -> int:
     if client == "cursor":
         return _cmd_cursor_uninstall(args)
 
-    settings_path = Path(args.settings).expanduser() if args.settings else DEFAULT_SETTINGS
+    if not args.settings:
+        return _cmd_claude_user_registration(install=False)
+    settings_path = Path(args.settings).expanduser()
 
     if not settings_path.exists():
         print(f"no settings file at {settings_path}; nothing to uninstall")
