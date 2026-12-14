@@ -476,6 +476,8 @@ def cmd_seed(args):
         verbose=args.verbose,
         delay_ms=args.delay,
         use_add=args.add,
+        resend_legacy=args.resend_legacy,
+        retry_queued=args.retry_queued,
     )
     if stats["errors"]:
         raise SystemExit(1)
@@ -704,6 +706,10 @@ def main():
     p_seed.add_argument("--glob", default="*.md", help="File pattern (default: *.md)")
     p_seed.add_argument("--dry-run", action="store_true", help="Show what would be sent, don't write")
     p_seed.add_argument("--force", action="store_true", help="Re-seed even unchanged files")
+    p_seed.add_argument("--resend-legacy", action="store_true",
+                        help="Allow resending notes whose old checkpoints lack a server URL")
+    p_seed.add_argument("--retry-queued", metavar="ID",
+                        help="Resubmit one receipt only after confirming replay failed")
     p_seed.add_argument("--verbose", "-v", action="store_true")
     p_seed.add_argument("--delay", type=int, default=0, help="ms between /store calls (default: 0)")
     p_seed.add_argument("--add", action="store_true", help="Use /add (mem0 extraction) instead of agent-curated /store")

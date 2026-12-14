@@ -89,7 +89,8 @@ def test_destination_and_legacy_handoff(batch):
     assert not sent
     replies.extend({"status": "stored", "id": str(i)} for i in range(4))
     for url in (a, b):
-        assert seed.seed([file], url, force=True)["facts_written"] == 2
+        assert seed.seed([file], url, force=True)["errors"] == 1
+        assert seed.seed([file], url, resend_legacy=True)["facts_written"] == 2
         assert seed.seed([file], url, force=True)["facts_written"] == 0
         assert seed.seed([file], url)["files_skipped"] == 1
     assert sent == ["First item", "Second item"] * 2
@@ -111,7 +112,7 @@ def test_overlapping_imports_share_acknowledgements(batch, monkeypatch):
         sent.append(text)
         entered.set()
         assert waiting.wait(5)
-        return "stored", [text]
+        return "stored", [text], "confirmed"
 
     monkeypatch.setattr(seed, "_write", write)
     monkeypatch.setattr(seed, "_check_server", ready)
@@ -122,3 +123,52 @@ def test_overlapping_imports_share_acknowledgements(batch, monkeypatch):
         assert first.result()["facts_written"] == 2
         assert other.result()["files_skipped"] == 1
     assert sent == ["First item", "Second item"]
+
+
+@pytest.mark.parametrize(("content", "reason", "expected"), [
+    ('["valid first item"]\n["lost second item"', "stop", None),
+    ('["valid first item"]\n["other [2026] item"]', "stop", ["valid first item", "other [2026] item"]),
+    ('["valid first item"]', "length", None),
+    ('["valid first item", null]', "stop", None),
+    ('```json\n["Preserve key[0]"]\n```', "stop", ["Preserve key[0]"]),
+    ('<think>draft</think>["Use key[1]"]', "stop", ["Use key[1]"]),
+    ('[]', "stop", []),
+])
+def test_curator_requires_complete_arrays(monkeypatch, content, reason, expected):
+    reply = {"choices": [{"message": {"content": content}, "finish_reason": reason}]}
+    monkeypatch.setattr(seed.urllib.request, "urlopen", lambda *a, **kw: io.BytesIO(json.dumps(reply).encode()))
+    args = ("sample", "http://127.0.0.1:1", "", "local", 2)
+    if expected is None:
+        with pytest.raises(RuntimeError, match="curation failed"):
+            seed._curate(*args)
+    else:
+        assert seed._curate(*args) == expected
+
+
+def test_recover_one_confirmed_dead_letter_without_resending_other_records(batch):
+    file, replies, sent = batch
+    url = "http://127.0.0.1:1"
+    assert seed.seed([file], url, retry_queued="")["errors"] == 1
+    assert not sent
+    replies.extend([{"status": "queued", "id": "q1"}, {"status": "queued", "id": "q2"}])
+    assert seed.seed([file], url)["queued"] == 2
+    assert seed.seed([file], url, force=True)["facts_written"] == 0
+    assert seed.seed([file], url, retry_queued="other")["errors"] == 1
+    replies.extend([TimeoutError(), {"status": "stored", "id": "restored"}])
+    assert seed.seed([file], url, retry_queued="q2")["errors"] == 1
+    assert seed.seed([file], url, retry_queued="q2")["facts_written"] == 1
+    assert seed.seed([file], url, retry_queued="q2")["errors"] == 1
+    assert sent == ["First item", "Second item", "Second item", "Second item"]
+
+
+def test_force_does_not_resend_legacy_chunks_from_edited_file(batch):
+    file, replies, sent = batch
+    seed._write_checkpoint(seed._chunk_state_path(), [seed._hash_text("First item")])
+    replies.append({"status": "stored", "id": "second"})
+    url = "http://127.0.0.1:1"
+    stats = seed.seed([file], url, force=True)
+    assert stats["errors"] == stats["facts_written"] == 1
+    assert sent == ["Second item"]
+    replies.append({"status": "stored", "id": "first"})
+    assert seed.seed([file], url, resend_legacy=True)["facts_written"] == 1
+    assert sent == ["Second item", "First item"]
