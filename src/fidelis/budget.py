@@ -354,7 +354,8 @@ class StoreBudget:
 
     def guard(self, memory, *, source: Path | None = None, verbatim: bool = False):
         run = copy.copy(memory)
-        audit = GuardedStore(memory.vector_store, self, source=source, verbatim=verbatim)
+        audit = GuardedStore(memory.vector_store, self, source=source.resolve() if source else None,
+                             verbatim=verbatim)
         run.vector_store = audit
         return run, audit
 

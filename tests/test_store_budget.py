@@ -1415,7 +1415,13 @@ def test_source_finalization_failure_prevents_native_mutation(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("operation", ["UPDATE", "DELETE"])
-def test_mutation_during_replay_preserves_current_journal_and_skips_settled_path(tmp_path, monkeypatch, operation):
+@pytest.mark.parametrize("relative_queue", [False, True])
+def test_mutation_during_replay_preserves_current_journal_and_skips_settled_path(
+    tmp_path, monkeypatch, operation, relative_queue,
+):
+    if relative_queue:
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("FIDELIS_QUEUE_DIR", "queue")
     memory = memory_for(tmp_path, 5)
     degrade.configure_temporal(tmp_path / "store")
     target, old_path = interrupted_source(memory, "store", monkeypatch)
@@ -1426,12 +1432,14 @@ def test_mutation_during_replay_preserves_current_journal_and_skips_settled_path
 
     def mutate(self, text, user_id):
         if operation == "UPDATE":
+            self.update(target, text="Synthetic intermediate value")
             self.update(target, text="Synthetic replay replacement")
         else:
             self.delete(target)
         seen.append(json.loads(current.read_text())["_budget_attempts"])
         assert not future.exists() and current.exists()
-        return {"results": [{"id": target, "event": operation, "memory": "Synthetic replay replacement"}]}
+        return {"results": [{"id": target, "event": item["event"], "memory": item["memory"]}
+                            for item in self.vector_store.actions]}
 
     monkeypatch.setattr(type(memory), "add", mutate)
     with ThreadPoolExecutor(1) as pool:

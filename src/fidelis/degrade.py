@@ -349,7 +349,7 @@ def queue_write(
     """Append a memory write to the local queue and return its id."""
     if isinstance(budget, UnavailableBudget):
         raise BudgetHeld("managed write admission is unavailable")
-    qdir = _ensure_queue()
+    qdir = budget.queue if budget is not None else _ensure_queue()
     mid = record_id or str(uuid.uuid4())
     rec = {
         "id": mid, "ts": time.time(), "kind": kind, "user_id": user_id,
@@ -586,7 +586,7 @@ def replay_queue(memory, user_id: str) -> dict:
 
 def _replay_budgeted(memory, user_id: str, budget) -> dict:
     del user_id  # Each retained item preserves its original namespace.
-    qdir = _queue_dir()
+    qdir = budget.queue
     stats = {"replayed": 0, "remaining": 0, "replayed_verbatim": 0,
              "failed": 0, "dead_lettered": 0, "partial": 0}
     if not qdir.exists():

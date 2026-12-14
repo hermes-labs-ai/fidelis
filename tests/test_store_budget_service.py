@@ -105,6 +105,7 @@ def test_admission_through_clients_outage_and_restart(tmp_path, monkeypatch, pro
     env = {
         **os.environ,
         "HOME": str(home),
+        "MEM0_DIR": str(home / "mem0"),
         "FIDELIS_PORT": str(port_number),
         "COGITO_STORE_PATH": str(tmp_path / "store"),
         "FIDELIS_QUEUE_DIR": str(tmp_path / "queue"),
@@ -150,7 +151,9 @@ def test_admission_through_clients_outage_and_restart(tmp_path, monkeypatch, pro
         assert request(base, "/store", {"text": deferred})[1]["id"] == pending["id"]
         offline.clear()
         _, replay = request(base, "/replay")
-        assert replay["replayed"] == 2 and replay["remaining"] == 0
+        # The background worker can win the replay lock on a slow runner.
+        # Verify both accepted records below whichever worker replayed them.
+        assert replay["remaining"] == 0 and replay["failed"] == 0
         _, old = request(base, "/get", {"id": pending["id"]})
         assert old["text"] == deferred and old["recorded_at"] == recorded_at
         assert request(base, "/get", {"id": last[0]["id"]})[1]["text"] == last[1]
