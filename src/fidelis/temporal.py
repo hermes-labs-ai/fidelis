@@ -41,7 +41,8 @@ MAX_SOURCE_CHARS = 512
 RECORDED_AT_SOURCES = ("write", "queue", "replay")
 
 _INSTANT_FIELDS = ("event_at", "valid_from", "valid_to")
-DECLARATION_FIELDS = (*_INSTANT_FIELDS, "supersedes", "source")
+TEMPORAL_FIELDS = (*_INSTANT_FIELDS, "supersedes")
+DECLARATION_FIELDS = (*TEMPORAL_FIELDS, "source")
 # Keys whose presence marks a mapping as "the one carrying temporal fields".
 # ``source`` is deliberately absent: hits use that name for other things.
 _TEMPORAL_KEYS = frozenset(

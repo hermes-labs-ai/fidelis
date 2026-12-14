@@ -25,16 +25,13 @@ from fidelis.relation_envelope import (
     ingestion_payload,
     relation_envelopes_enabled,
 )
-from fidelis.temporal import DECLARATION_FIELDS, build_temporal_fields
+from fidelis.temporal import DECLARATION_FIELDS, TEMPORAL_FIELDS, build_temporal_fields
 from fidelis.temporal_index import TemporalIndex, open_index
 
 MAX_ATTEMPTS = 5
 
 TEMPORAL_ENV = "COGITO_TEMPORAL_V1"
 _FALSE = {"0", "false", "no", "off"}
-# Declaring any of these gives a re-assertion new temporal meaning, so it is a
-# new record rather than a duplicate of identical text.
-_DEDUP_EXEMPT_KEYS = ("event_at", "valid_from", "valid_to", "supersedes")
 
 # Set once by the server after config load. None means no sidecar: writes are
 # still stamped, but exact-duplicate detection and the supersession index are
@@ -159,7 +156,7 @@ def _pre_write(
         )
     declared = _declared_temporal(metadata)
     if not temporal_enabled():
-        if declared:
+        if any(key in declared for key in TEMPORAL_FIELDS):
             raise ValueError(f"Temporal declarations require {TEMPORAL_ENV}=1 on the server")
         return None, {}, None, []
     fields = build_temporal_fields(
@@ -197,7 +194,8 @@ def _find_duplicate(memory, user_id: str, fields: Mapping[str, str],
     if _temporal_index is None or not fields:
         return None
     declared = _declared_temporal(metadata)
-    if any(key in declared for key in _DEDUP_EXEMPT_KEYS):
+    # Reasserted dates or correction links give identical text new meaning.
+    if any(key in declared for key in TEMPORAL_FIELDS):
         return None
     try:
         # Only a record that is still CURRENT makes a new write redundant.
@@ -220,7 +218,7 @@ def _find_duplicate(memory, user_id: str, fields: Mapping[str, str],
 
 
 def _index_write(mid: str, fields: Mapping[str, str], result: dict | None = None) -> None:
-    if _temporal_index is None or not fields:
+    if _temporal_index is None or "recorded_at" not in fields:
         return
     try:
         _temporal_index.record_write(
@@ -491,7 +489,8 @@ def replay_queue(memory, user_id: str) -> dict:
             _move_to_dead(qfile)
             dead_lettered += 1
             continue
-        if not temporal_enabled() and _declared_temporal(rec.get("metadata")):
+        declarations = _declared_temporal(rec.get("metadata"))
+        if not temporal_enabled() and any(key in declarations for key in TEMPORAL_FIELDS):
             deferred_temporal += 1
             continue
         # Writes queued before the gate existed (or by another client) are
@@ -600,8 +599,11 @@ def _replay_temporal_fields(rec: dict, mid: str) -> dict[str, str]:
     by an outage does not look newer than it is. A record with no usable
     ``ts`` is stamped at replay time and says so.
     """
+    declared = _declared_temporal(rec.get("metadata"))
     if not temporal_enabled():
-        return {}
+        # A queued provenance-only write can still preserve its source.
+        source = declared.get("source")
+        return {"source": source} if isinstance(source, str) and source else {}
     try:
         queued_at = datetime.fromtimestamp(float(rec["ts"]), timezone.utc)
         origin = "queue"
@@ -611,7 +613,7 @@ def _replay_temporal_fields(rec: dict, mid: str) -> dict[str, str]:
     return build_temporal_fields(
         rec["text"],
         now=queued_at,
-        declared=_declared_temporal(rec.get("metadata")),
+        declared=declared,
         record_id=mid,
         recorded_at=queued_at,
         recorded_at_source=origin,

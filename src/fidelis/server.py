@@ -77,6 +77,7 @@ from fidelis.cogito_hermeneutics import (
 )
 from fidelis.config import load, mem0_config
 from fidelis.degrade import (
+    TEMPORAL_ENV,
     configure_temporal,
     dead_count,
     queued_count,
@@ -241,8 +242,11 @@ def _validate_store_transport(data: dict, text: str) -> str | None:
         or not all(ch.isalnum() or ch in "_.:-" for ch in record_id)
     ):
         return "invalid stable id"
-    if data.get("source") is not None and not isinstance(data["source"], str):
-        return "source must be a string"
+    if data.get("source") is not None:
+        if not isinstance(data["source"], str):
+            return "source must be a string"
+        if not temporal_enabled():
+            return f"Temporal declarations require {TEMPORAL_ENV}=1 on the server"
     metadata = data.get("metadata")
     if metadata is None:
         return None

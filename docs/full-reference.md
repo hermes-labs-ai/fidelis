@@ -100,7 +100,9 @@ The `supersedes` target must exist in the configured namespace. HTTP clients
 should check both status codes and response bodies. A stored write echoes
 the accepted validity dates, supersession links, and source. With
 `COGITO_TEMPORAL_V1=0`, the server rejects new temporal declarations and
-keeps queued temporal writes pending until temporal writes are enabled.
+keeps queued dates and supersession declarations pending until temporal
+writes are enabled. A queued source-only write preserves its source
+during replay.
 Memory operations can return 503 when the backing store cannot load.
 Health and discovery remain available.
 

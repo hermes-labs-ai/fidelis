@@ -240,7 +240,7 @@ def test_feature_off_preserves_exact_legacy_vector_payload(
     monkeypatch, records
 ):
     # Both features off: the payload is byte-identical to the legacy shape.
-    # The fixture still passes relation metadata, omitting its temporal source.
+    # This is the rollback guarantee for COGITO_TEMPORAL_V1=0.
     monkeypatch.delenv(FEATURE_ENV, raising=False)
     monkeypatch.setenv("COGITO_TEMPORAL_V1", "0")
     memory = _Memory()
@@ -251,7 +251,7 @@ def test_feature_off_preserves_exact_legacy_vector_payload(
         "agent",
         kind="store",
         record_id=record["id"],
-        metadata={k: v for k, v in record["metadata"].items() if k != "source"},
+        metadata=record["metadata"],
     )
     inserted = memory.vector_store.inserts[0]
     assert inserted["payloads"] == [
