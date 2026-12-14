@@ -41,6 +41,9 @@ _TECHNICAL_EXTRACTION_PROMPT = (
     "Every concrete fact matters."
 )
 
+DEFAULT_OLLAMA_URL = "http://localhost:11434"
+DEFAULT_EMBED_MODEL = "nomic-embed-text"
+
 _DEFAULTS: dict[str, Any] = {
     "port": 19420,
     # Storage namespace, not an authenticated identity. The server binds one
@@ -62,9 +65,9 @@ _DEFAULTS: dict[str, Any] = {
     "hybrid_cosine_weight": 0.7,
     "store_path": str(Path.home() / ".cogito" / "store"),
     "collection": "cogito_memory",
-    "ollama_url": "http://localhost:11434",
+    "ollama_url": DEFAULT_OLLAMA_URL,
     "llm_model": "qwen3.5:0.8b",
-    "embed_model": "nomic-embed-text",
+    "embed_model": DEFAULT_EMBED_MODEL,
     "vocab_map": {},
     "calibrate_model": "qwen3.5:0.8b",
     "custom_fact_extraction_prompt": _TECHNICAL_EXTRACTION_PROMPT,
