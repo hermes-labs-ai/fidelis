@@ -86,8 +86,6 @@ jobs:
           python -m venv "$RUNNER_TEMP/release-tools"
           tools_python="$RUNNER_TEMP/release-tools/bin/python"
           "$tools_python" -m pip install --require-hashes --only-binary=:all: -r .github/release-requirements.txt
-          export SOURCE_DATE_EPOCH
-          SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
           "$tools_python" -m build --no-isolation
           "$tools_python" -m twine check dist/*
           (cd dist && sha256sum -- *) | tee -a "$GITHUB_STEP_SUMMARY"
