@@ -2,6 +2,12 @@
 
 # Unreleased
 
+## v0.2.1
+
+- Add the `fidelis-memory` console alias so registry clients can launch
+  `uvx fidelis-memory==0.2.1 mcp serve` without inserting a second executable.
+  Existing `fidelis` commands and four-tool MCP behavior are unchanged.
+
 ## v0.2.0
 
 - Start the local HTTP service and MCP stdio surface without a reachable

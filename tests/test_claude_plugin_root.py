@@ -58,10 +58,8 @@ def test_mcp_command_pins_the_released_distribution_exactly():
 def test_mcp_command_matches_the_registry_manifest():
     """server.json is the MCP Registry contract; the plugin must not diverge.
 
-    The two spell the version differently on purpose: the registry carries it
-    in `packages[].version` and leaves `--from` bare, while a host reading
-    `.mcp.json` gets a literal argv and needs the pin inlined. Same resolved
-    command either way, so both halves are checked against one source.
+    The plugin uses the original executable with --from. Registry clients
+    launch the distribution alias directly. Both must select the same wheel.
     """
     package = json.loads((ROOT / "server.json").read_text())["packages"][0]
     entry = json.loads(MCP_CONFIG.read_text())["mcpServers"]["fidelis"]
@@ -71,11 +69,9 @@ def test_mcp_command_matches_the_registry_manifest():
     assert package["runtimeHint"] == entry["command"]
     assert package["transport"]["type"] == "stdio"
 
-    runtime_args = [(a["name"], a["value"]) for a in package["runtimeArguments"]]
-    assert runtime_args == [("--from", DISTRIBUTION)]
-    assert entry["args"][:2] == ["--from", f"{DISTRIBUTION}=={package['version']}"]
-
-    assert [a["value"] for a in package["packageArguments"]] == entry["args"][2:]
+    assert "runtimeArguments" not in package
+    assert entry["args"][:3] == ["--from", f"{DISTRIBUTION}=={package['version']}", "fidelis"]
+    assert [a["value"] for a in package["packageArguments"]] == entry["args"][3:]
 
 
 def test_plugin_root_carries_no_product_code():

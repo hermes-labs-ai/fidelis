@@ -53,11 +53,12 @@ def test_manifest_launches_the_registry_published_package():
     assert entry["command"] == package["runtimeHint"] == "uvx"
     assert "trust" not in entry  # unsupported inside extensions
 
-    runtime = package["runtimeArguments"][0]
+    assert "runtimeArguments" not in package
     package_args = [argument["value"] for argument in package["packageArguments"]]
     expected = [
-        runtime["name"],
-        f'{runtime["value"]}=={package["version"]}',
+        "--from",
+        f'{package["identifier"]}=={package["version"]}',
+        "fidelis",
         *package_args,
     ]
     assert entry["args"] == expected
