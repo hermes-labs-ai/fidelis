@@ -38,11 +38,23 @@ letter from `$FIDELIS_QUEUE_DIR/dead` (default `~/.cogito/queue/dead`) without
 calling the model again. If the file is missing or mismatched, recovery fails.
 The original dead letter remains in place. Never replay it again after success.
 
+A partial or unknown write exits 1 and records a hold in
+`~/.cogito/seeded_write_holds.json`. The command prints its receipt ID.
+The receipt identifies the destination, source and chunk and lists accepted,
+attempted and unverified record IDs when the server supplied them. The source
+stays on hold for that destination, including on forced and legacy reruns.
+Inspect the exact receipt and look up its IDs with `fidelis get ID`. When
+the server returned no IDs, inspect the store and queue for the affected chunk.
+Reconcile any missing facts individually before running
+`fidelis seed --resolve-write RECEIPT_ID` against the same destination.
+Resolution lets later imports continue and preserves the skip for the original
+submitted input.
+
 Live imports require a matching Fidelis server that reports its persistent store
 identity, collection and configured namespace. Checkpoints follow that
 destination when the port changes or the same store is restored. A new store on
 the old port has its own checkpoints. When restoring an earlier snapshot, use the
-queue and checkpoint files saved at that snapshot.
+queue, checkpoints and write holds saved at that snapshot.
 
 Older acknowledgements can be unscoped or tied to the server URL. Verify the
 destination, original notes, mode and queue. Use `--adopt-legacy` only after

@@ -541,6 +541,7 @@ def cmd_seed(args):
         resend_legacy=args.resend_legacy,
         adopt_legacy=args.adopt_legacy,
         retry_queued=args.retry_queued,
+        resolve_write=args.resolve_write,
     )
     if stats["errors"]:
         raise SystemExit(1)
@@ -796,11 +797,13 @@ def main():
 
     # seed
     p_seed = sub.add_parser("seed", help="Bulk-seed store from markdown/text files")
-    p_seed.add_argument("sources", nargs="+", help="Dirs or files to seed from")
+    p_seed.add_argument("sources", nargs="*", help="Dirs or files to seed from")
     p_seed.add_argument("--glob", default="*.md", help="File pattern (default: *.md)")
     p_seed.add_argument("--dry-run", action="store_true", help="Preview local chunk counts and sizes offline, without curation or writes")
     p_seed.add_argument("--force", action="store_true", help="Rescan unchanged files, skipping acknowledged items")
     recovery = p_seed.add_mutually_exclusive_group()
+    recovery.add_argument("--resolve-write", metavar="ID",
+                          help="Acknowledge a held receipt after reconciling affected records")
     recovery.add_argument("--adopt-legacy", action="store_true",
                           help="Trust older acknowledgements for this verified destination")
     recovery.add_argument("--resend-legacy", action="store_true",

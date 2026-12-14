@@ -25,7 +25,9 @@ Checkpoints follow the store, collection and user. Verify older acknowledgements
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
 import sys
 import time
@@ -37,7 +39,7 @@ from tempfile import NamedTemporaryFile
 
 from filelock import FileLock
 
-from fidelis.budget import _unapplied_store, seed_destination
+from fidelis.budget import _sync_directory, _unapplied_store, seed_destination
 
 
 # ── chunking ───────────────────────────────────────────────────────────────
@@ -204,13 +206,18 @@ def _load_state() -> dict[str, str]:
     return state
 
 
-def _write_checkpoint(path: Path, records: dict[str, str] | list[str]) -> None:
+def _write_checkpoint(path: Path, records: dict | list[str], *, durable: bool = False) -> None:
     temporary = None
     try:
         with NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as handle:
             temporary = Path(handle.name)
             json.dump(records, handle, indent=2)
+            if durable:
+                handle.flush()
+                os.fsync(handle.fileno())
         temporary.replace(path)
+        if durable:
+            _sync_directory(path.parent)
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
@@ -238,11 +245,89 @@ def _load_chunk_state() -> set[str]:
 
 
 def _hash_text(text: str) -> str:
-    import hashlib
     return hashlib.sha256(text.strip().encode("utf-8", "replace")).hexdigest()[:16]
 
 
+def _write_holds_path() -> Path:
+    return _state_path().with_name("seeded_write_holds.json")
+
+
+def _load_write_holds() -> dict:
+    path = _write_holds_path()
+    try:
+        holds = json.loads(path.read_text())
+    except FileNotFoundError:
+        return {}
+    if not isinstance(holds, dict) or any(
+        not isinstance(hold, dict)
+        or not isinstance(hold.get("destination"), str)
+        or not isinstance(hold.get("source"), str)
+        or hold.get("status") not in ("partial", "unknown")
+        or type(hold.get("resolved")) is not bool
+        for hold in holds.values()
+    ):
+        raise ValueError("invalid seed write holds")
+    return holds
+
+
+def _write_hold_id(destination: str, use_add: bool, text: str) -> str:
+    # File mtime and chunk position can change before an uncertain write is inspected.
+    source = json.dumps([destination, use_add, text], ensure_ascii=True)
+    return hashlib.sha256(source.encode()).hexdigest()[:32]
+
+
+def _record_hold(path: Path, index: int, use_add: bool, destination: str, result: dict) -> dict:
+    def ids(values):
+        return list(dict.fromkeys(value for value in values if isinstance(value, str) and value.strip()))
+
+    actions = result.get("actions")
+    accepted = [
+        {"id": a["id"], "event": a.get("event") if a.get("event") in ("ADD", "UPDATE", "DELETE") else None}
+        for a in actions
+        if isinstance(a, dict) and isinstance(a.get("id"), str) and a["id"].strip()
+    ] if isinstance(actions, list) else []
+    count = result.get("accepted_count")
+    receipt = {
+        "destination": destination,
+        "source": str(path),
+        "chunk": index,
+        "route": "add" if use_add else "store",
+        "status": result["status"],
+        "reason": result.get("reason") if isinstance(result.get("reason"), str) else None,
+        "accepted_count": count if type(count) is int and count >= 0 else None,
+        "accepted_ids": ids(action["id"] for action in accepted),
+        "accepted_actions": accepted,
+        "resolved": False,
+    }
+    for name in ("attempted_ids", "unverified_ids"):
+        values = result.get(name)
+        receipt[name] = ids(values) if isinstance(values, list) else []
+    return receipt
+
+
+def _report_hold(hold_id: str, hold: dict) -> None:
+    print(f"      [!] {hold['status']} write held as {hold_id} in {_write_holds_path()}. "
+          "Inspect the receipt and reconcile the affected records before resolving it.",
+          file=sys.stderr)
+
+
+def _resolve_hold(destination: str, hold_id: str) -> None:
+    with FileLock(_state_path().with_name("seed.lock")):
+        holds = _load_write_holds()
+        hold = holds.get(hold_id)
+        if hold is None or hold["destination"] != destination or hold["resolved"]:
+            raise ValueError("No unresolved write receipt matches that ID and destination.")
+        hold["resolved"] = True
+        _write_checkpoint(_write_holds_path(), holds, durable=True)
+
+
 # ── HTTP ────────────────────────────────────────────────────────────────────
+
+class _WriteHeld(ValueError):
+    def __init__(self, response: dict):
+        super().__init__(f"write outcome {response['status']}")
+        self.response = response
+
 
 def _write(base_url: str, text: str, *, use_add: bool, destination: str) -> tuple[str, list[str], str | None]:
     """Count only explicit storage acknowledgements. A queue ID is not a fact."""
@@ -252,9 +337,24 @@ def _write(base_url: str, text: str, *, use_add: bool, destination: str) -> tupl
         headers={"Content-Type": "application/json", "Fidelis-Seed-Destination": destination},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=120 if use_add else 30) as resp:
-        result = json.loads(resp.read())
+    try:
+        with urllib.request.urlopen(req, timeout=120 if use_add else 30) as resp:
+            result = json.load(resp)
+    except urllib.error.HTTPError as exc:
+        if exc.fp is not None:
+            try:
+                with exc:
+                    result = json.load(exc)
+            except (OSError, ValueError):
+                result = None
+            if isinstance(result, dict) and result.get("status") in ("partial", "unknown"):
+                raise _WriteHeld(result) from exc
+        raise
+    if not isinstance(result, dict):
+        raise ValueError(f"/{route} returned an invalid acknowledgement")
     status = result.get("status")
+    if status in ("partial", "unknown"):
+        raise _WriteHeld(result)
     record_id = result.get("id")
     if status == "stored" and use_add:
         memories = result.get("memories")
@@ -339,6 +439,7 @@ def seed(
     resend_legacy: bool = False,
     retry_queued: str | None = None,
     adopt_legacy: bool = False,
+    resolve_write: str | None = None,
 ) -> dict:
     """
     Seed the cogito store from source dirs/files.
@@ -363,6 +464,17 @@ def seed(
         stats["errors"] += 1
         return stats
 
+    if resolve_write is not None and any((
+        sources, dry_run, force, use_add, adopt_legacy, resend_legacy, retry_queued is not None,
+    )):
+        print("--resolve-write selects one receipt and takes no import sources or options.", file=sys.stderr)
+        stats["errors"] += 1
+        return stats
+    if not sources and resolve_write is None:
+        print("Provide a seed file or directory.", file=sys.stderr)
+        stats["errors"] += 1
+        return stats
+
     # Collect files
     all_files: list[Path] = []
     for src in sources:
@@ -375,7 +487,7 @@ def seed(
             print(f"  [!] not found: {src}", file=sys.stderr)
             stats["errors"] += 1
 
-    if not all_files:
+    if not all_files and resolve_write is None:
         print("No files found to seed.")
         return stats
 
@@ -398,6 +510,27 @@ def seed(
         stats["errors"] += 1
         return stats
 
+    base_url = base_url.rstrip("/")
+    try:
+        destination, user_id = _check_server(base_url)
+    except RuntimeError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        stats["errors"] += 1
+        return stats
+    if user_id != cfg.get("user_id", "agent"):
+        print("Seed user differs from the server namespace. Check COGITO_USER_ID.", file=sys.stderr)
+        stats["errors"] += 1
+        return stats
+    if resolve_write is not None:
+        try:
+            _resolve_hold(destination, resolve_write)
+        except (OSError, ValueError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            stats["errors"] += 1
+        else:
+            print(f"Write receipt {resolve_write} resolved. Future seed runs skip the original input.")
+        return stats
+
     # Curation endpoint. Without one, store chunks VERBATIM via /store — never fall
     # back to /add, whose extraction LLM is noop:0b and silently stores zero facts
     # (the same silent-loss class fixed in cmd_add and replay_queue). Verbatim is the
@@ -412,17 +545,6 @@ def seed(
             print("[fidelis seed] No curation endpoint — storing chunks verbatim via /store (no extraction)")
             verbatim_fallback = True
 
-    base_url = base_url.rstrip("/")
-    try:
-        destination, user_id = _check_server(base_url)
-    except RuntimeError as exc:
-        print(f"Error: {exc}", file=sys.stderr)
-        stats["errors"] += 1
-        return stats
-    if user_id != cfg.get("user_id", "agent"):
-        print("Seed user differs from the server namespace. Check COGITO_USER_ID.", file=sys.stderr)
-        stats["errors"] += 1
-        return stats
     legacy_destination = _hash_text(json.dumps([base_url, user_id]))
 
     if use_add:
@@ -438,10 +560,15 @@ def seed(
         try:
             state = _load_state()
             chunk_state = _load_chunk_state()
+            holds = _load_write_holds()
         except (OSError, ValueError):
             print("Cannot read seed checkpoints. Inspect and restore them before retrying.", file=sys.stderr)
             stats["errors"] += 1
             return stats
+        holds_by_source = {
+            hold["source"]: (hold_id, hold) for hold_id, hold in holds.items()
+            if hold["destination"] == destination and not hold["resolved"]
+        }
         legacy_retry = False
         recovered = None
         if retry_queued and any(
@@ -458,6 +585,10 @@ def seed(
             verbatim_fallback = not use_add
         item_mode = "verbatim" if verbatim_fallback else ("add" if use_add else "curated")
         for path in all_files:
+            if str(path) in holds_by_source:
+                _report_hold(*holds_by_source[str(path)])
+                stats["errors"] += 1
+                continue
             file_key = f"{destination}:{path}"
             legacy_file_key = f"{legacy_destination}:{path}"
             try:
@@ -510,6 +641,8 @@ def seed(
             file_errors = 0
 
             for i, chunk in enumerate(chunks, 1):
+                if str(path) in holds_by_source:
+                    break
                 if recovered is not None:
                     items = [recovered]
                 elif use_add or verbatim_fallback:
@@ -523,6 +656,16 @@ def seed(
                         stats["errors"] += 1
                         continue
                 for item in items:
+                    hold_id = _write_hold_id(destination, use_add, item)
+                    hold = holds.get(hold_id)
+                    if hold is not None:
+                        if not hold["resolved"]:
+                            _report_hold(hold_id, hold)
+                            stats["errors"] += 1
+                            file_errors += 1
+                        elif verbose:
+                            print(f"      [{i}/{len(chunks)}] resolved write {hold_id}, skip")
+                        continue
                     key = _item_key(destination, file_key, file_hash, i, item, item_mode)
                     prior_key = _item_key(
                         legacy_destination, legacy_file_key, file_hash, i, item, item_mode,
@@ -559,6 +702,19 @@ def seed(
                         status, written, receipt = _write(
                             base_url, item, use_add=use_add, destination=destination,
                         )
+                    except _WriteHeld as exc:
+                        hold = _record_hold(path, i, use_add, destination, exc.response)
+                        if retry_queued:
+                            hold["queued_receipt"] = retry_queued
+                        holds[hold_id] = hold
+                        holds_by_source[str(path)] = (hold_id, hold)
+                        _write_checkpoint(_write_holds_path(), holds, durable=True)
+                        if retry_queued:
+                            chunk_state.difference_update(queued_keys)
+                        _report_hold(hold_id, hold)
+                        stats["errors"] += 1
+                        file_errors += 1
+                        break
                     except urllib.error.HTTPError as exc:
                         problem = (
                             "destination changed; verify the server and rerun"
