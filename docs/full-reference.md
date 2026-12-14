@@ -2,7 +2,12 @@
 
 ## Install and run
 
+Choose a new virtual environment path for a fresh installation. For an
+existing store, follow the [upgrade procedure](releases/0.3.0.md#upgrade-and-rollback).
+
 ```bash
+python3 -m venv .venv-fidelis-0.3.0
+source .venv-fidelis-0.3.0/bin/activate
 python3 -m pip install "fidelis-memory==0.3.0"
 ollama pull nomic-embed-text
 fidelis init

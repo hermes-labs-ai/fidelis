@@ -28,12 +28,12 @@ record a correction and use the links to recover the earlier text.
 
 ## Try it with one note
 
-Use Python 3.10+ on macOS or Ubuntu. Start a local Ollama service and pull the
-embedding model. [Ollama setup](https://docs.ollama.com/quickstart)
+Use Python 3.10+ on macOS or Ubuntu. Choose a new virtual environment path
+and start a local Ollama service. [Ollama setup](https://docs.ollama.com/quickstart)
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
+python3 -m venv .venv-fidelis-0.3.0
+source .venv-fidelis-0.3.0/bin/activate
 python3 -m pip install "fidelis-memory==0.3.0"
 ollama pull nomic-embed-text
 fidelis demo

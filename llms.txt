@@ -7,9 +7,14 @@ validity dates.
 Stable package: fidelis-memory 0.3.0. Import and CLI: fidelis.
 Repository: https://github.com/hermes-labs-ai/fidelis
 
-Use Python 3.10+, Ollama, and nomic-embed-text on macOS or Ubuntu.
+Use Python 3.10+, Ollama, and nomic-embed-text on macOS or Ubuntu. Choose a
+new virtual environment path and keep the prior environment for rollback.
+For an existing installation, read docs/releases/0.3.0.md before starting
+the new service against your data.
 
 ```bash
+python3 -m venv .venv-fidelis-0.3.0
+source .venv-fidelis-0.3.0/bin/activate
 python3 -m pip install "fidelis-memory==0.3.0"
 ollama pull nomic-embed-text
 fidelis demo
