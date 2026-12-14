@@ -90,7 +90,10 @@ def loopback_fixture():
         def do_GET(self):
             requests.append(("GET", self.path))
             if self.path == "/api/tags":
-                self.reply({"models": [{"model": MODEL + ":latest", "digest": TEST_DIGEST}]})
+                models = [MODEL + ":latest", "qwen3.5:0.8b"]
+                self.reply({"models": [
+                    {"model": model, "name": model, "digest": TEST_DIGEST} for model in models
+                ]})
             else:
                 self.send_error(404)
 
