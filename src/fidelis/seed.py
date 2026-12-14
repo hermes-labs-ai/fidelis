@@ -258,6 +258,15 @@ def _write(base_url: str, text: str, *, use_add: bool) -> tuple[str, list[str], 
                 and result["count"] == len(memories)
                 and all(isinstance(item, str) and item.strip() for item in memories)):
             return status, memories, None
+    elif status == "applied" and use_add:
+        actions = result.get("actions")
+        if (result.get("count") == 0 and result.get("memories") == []
+                and isinstance(actions, list) and actions and all(
+                    isinstance(action, dict) and action.get("event") == "DELETE"
+                    and isinstance(action.get("id"), str) and action["id"].strip()
+                    for action in actions
+                )):
+            return status, [], None
     elif status in ("stored", "duplicate", "queued") and isinstance(record_id, str) and record_id.strip():
         return status, [text] if status == "stored" else [], record_id
     raise ValueError(f"/{route} did not acknowledge the write")

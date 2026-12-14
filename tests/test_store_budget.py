@@ -408,6 +408,23 @@ def test_inaccessible_queue_inventory_does_not_approve_excess_growth(tmp_path, m
     assert len(memory.vector_store.rows) == 1
 
 
+def test_replay_keeps_metadata_in_an_overlapping_store_directory(tmp_path):
+    with pytest.raises(budget.BudgetHeld, match="separate from the store"):
+        budget.StoreBudget(tmp_path / "own", tmp_path / "own")
+    memory = memory_for(tmp_path / "first")
+    queue = degrade._queue_dir()
+    other = budget.StoreBudget(queue, tmp_path / "other-queue")
+    evidence = {"events": [{"id": "unresolved-id", "event": "ADD", "hash": "expected"}]}
+    budget._atomic(other.uncertain, evidence)
+    metadata = queue / "store-metadata.json"
+    metadata.write_text('{"data":"synthetic store metadata"}')
+
+    refusal = degrade.safe_add(memory, "Synthetic excess write.", "agent", kind="store")
+    assert refusal["reason"] == "budget_unavailable"
+    assert degrade.replay_queue(memory, "agent")["replayed"] == 0
+    assert json.loads(other.uncertain.read_text()) == evidence and metadata.exists()
+
+
 def test_interrupted_verbatim_replay_settles_at_capacity_during_outage(tmp_path):
     memory = memory_for(tmp_path, 1)
     degrade.configure_temporal(tmp_path / "store")
@@ -450,6 +467,23 @@ def test_queued_empty_extraction_can_use_its_reserved_slot(tmp_path):
     assert replay["replayed"] == replay["replayed_verbatim"] == 1
     assert not source.exists() and memory.vector_store.rows[record_id]["data"] == text
     assert memory._fidelis_budget.retained(memory.vector_store) == 1
+
+
+def test_delete_only_extraction_does_not_store_raw_input(tmp_path, monkeypatch):
+    memory = memory_for(tmp_path, 1)
+    first = degrade.safe_add(memory, "Synthetic record to be removed.", "agent", kind="store")
+    target = first["id"]
+
+    def delete_only(self, text, user_id):
+        self.delete(target)
+        return {"results": [{"id": target, "event": "DELETE", "memory": ""}]}
+
+    monkeypatch.setattr(type(memory), "add", delete_only)
+    result = _post_to_handler(server.make_handler(memory, {"user_id": "agent"}), "/add",
+                              {"text": "Synthetic extraction input."})
+    assert result == {"status": "applied", "count": 0, "memories": [],
+                      "actions": [{"id": target, "event": "DELETE", "memory": ""}]}
+    assert memory.vector_store.rows == {}
 
 
 @pytest.mark.parametrize("state", ["match", "absent", "unknown"])
@@ -1343,6 +1377,7 @@ def test_terminal_source_inspection_is_not_an_automatic_retry(tmp_path, monkeypa
 
 def interrupted_source(memory, kind, monkeypatch):
     rid, path = queued_source(memory, "Synthetic source interrupted after verified persistence.", kind=kind)
+    path = path.resolve()
     unlink = type(path).unlink
 
     class Crash(BaseException):

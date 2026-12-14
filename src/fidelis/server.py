@@ -1706,7 +1706,7 @@ def make_handler(memory: object, cfg: dict) -> type:
                         _invalidate_health_cache()
                         extracted = result.get("extracted", [])
                         resp = {
-                            "status": "stored",
+                            "status": result["status"],
                             "count": len(extracted),
                             "memories": extracted,
                         }

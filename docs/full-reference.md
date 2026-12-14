@@ -240,6 +240,8 @@ record uses one slot regardless of its size.
 The store's `.fidelis-store-id` metadata must travel with a whole-store backup;
 it lets the restored store recognize its queue at a new filesystem path.
 Use local store and queue filesystems with advisory locks and hard links.
+Give `FIDELIS_QUEUE_DIR` its own directory so replay can inspect pending files
+without touching store metadata.
 The server flushes files before publishing and synchronizes directory changes
 on POSIX systems.
 
@@ -270,6 +272,8 @@ Inspection refusals identify `retained_ids` and the recovery instructions below.
 Optional extraction remains available through `/add` and `add --extract`. If only some actions persist, `/add` returns `status: "partial"`,
 the verified action IDs/events, accepted and refused counts, and a next action.
 Inspect those IDs before retrying the input. CLI partial outcomes exit nonzero.
+If extraction only deletes a native record, `/add` returns `applied` with the
+verified action and zero new memories.
 
 A queued verbatim record retains its ID and transfers its reserved slot
 through verified persistence. Queued extraction retains its original source

@@ -512,6 +512,8 @@ def safe_add(
                     raise OSError("backend writes did not persist")
                 return actual
         extracted = _usable_extracted_memories(result)
+        if audit is not None and audit.actions and not extracted:
+            return {"status": "applied", "extracted": [], "actions": audit.actions}
         if not extracted:
             # mem0 swallows LLM-extraction failures internally (logs "LLM
             # extraction failed", returns [] instead of raising) — e.g. when
@@ -666,7 +668,7 @@ def _replay_budgeted(memory, user_id: str, budget) -> dict:
                         actual = None
                 else:
                     actual = outcome(audit, result)
-                if actual is None and not _usable_extracted_memories(result):
+                if actual is None and not audit.actions and not _usable_extracted_memories(result):
                     # Extraction made no change. Commit the verbatim decision
                     # before using the source slot, so a retry cannot extract
                     # again after the canonical write starts.

@@ -200,6 +200,7 @@ class StoreBudget:
         self.root = Path(store_path).expanduser().resolve()
         self.queue = Path(queue_dir).expanduser().resolve()
         self.limit = max_records
+        self._check_queue_layout()
         # A whole-store backup carries this identity to its restored path.
         # Paths alone would strand its previously admitted queue sources.
         with self.locked():
@@ -218,7 +219,7 @@ class StoreBudget:
             except (OSError, ValueError) as exc:
                 raise BudgetUnavailable("store identity is unavailable; restore its metadata with the store") from exc
         self.owner = hashlib.sha256(f"{identity}\0{collection_name}".encode()).hexdigest()
-        self.uncertain = self.root / f"fidelis-budget-uncertain-{self.owner[:16]}.json"
+        self.uncertain = self.root / f".fidelis-budget-uncertain-{self.owner[:16]}.journal"
 
     @contextmanager
     def locked(self):
@@ -234,10 +235,18 @@ class StoreBudget:
         with FileLock(str(self.queue / ".replay.lock")):
             yield
 
-    def sources(self) -> list[tuple[Path, dict]]:
+    def _check_queue_layout(self) -> None:
         dead = self.queue / "dead"
         if dead.is_symlink():
             raise BudgetHeld("dead-letter directory must be owned by the queue")
+        for path in (self.queue, dead):
+            if (path == self.root or (path / ".fidelis-store-id").exists()
+                    or (path / "chroma.sqlite3").exists()):
+                raise BudgetHeld("use a FIDELIS_QUEUE_DIR separate from the store directory")
+
+    def sources(self) -> list[tuple[Path, dict]]:
+        self._check_queue_layout()
+        dead = self.queue / "dead"
         try:
             try:
                 dead_paths = list(dead.iterdir())

@@ -379,6 +379,10 @@ def cmd_add(args):
     if "error" in result:
         print(f"Error: {result['error']}", file=sys.stderr)
         sys.exit(1)
+    if result.get("status") == "applied":
+        for action in result.get("actions", []):
+            print(f"Applied {action['event']}: {action['id']}")
+        return
     if result.get("degraded"):
         print(
             f"status={result.get('status', 'stored')} "
