@@ -245,7 +245,7 @@ class FidelisAdapter:
         self._config["embed_model"] = self._model["name"]
         self._listener: socket.socket | None = None
         self._process: subprocess.Popen | None = None
-        self._by_id: dict[str, tuple[str, str]] = {}
+        self._by_id: dict[str, tuple[str, tuple[str, str]]] = {}
         self._by_text: dict[str, list[tuple[str, str]]] = defaultdict(list)
         self._indexed = False
         self.query_diagnostics: dict[str, int] = {}
@@ -399,7 +399,7 @@ class FidelisAdapter:
             and record_id not in self._by_id
         ):
             source = (session.source_id, session.date)
-            self._by_id[record_id] = source
+            self._by_id[record_id] = (hit.text, source)
             self._by_text[hit.text].append(source)
             return None, backlog
         if status in ("rejected", "queued", "duplicate"):
@@ -424,10 +424,11 @@ class FidelisAdapter:
             record_id = memory.get("id")
             matches = self._by_text.get(text, [])
             if record_id is not None:
-                source = self._by_id.get(record_id)
-                if source is None:
+                confirmed = self._by_id.get(record_id)
+                if confirmed is None:
                     raise RuntimeError("Fidelis returned a record ID outside the acknowledged corpus")
-                if source not in matches:
+                original_text, source = confirmed
+                if text != original_text:
                     raise RuntimeError("Fidelis changed the canonical text of a returned record")
             else:
                 # Stable 0.2.0 returns only text. Never award multiple session
