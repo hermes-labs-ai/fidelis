@@ -1,13 +1,13 @@
 # Fidelis Memory
 Local agent memory with zero-LLM retrieval by default, verbatim records, and correction history.
 
-Version: 0.3.0rc1 (pre-release). Distribution: fidelis-memory. Import/CLI: fidelis.
+Stable: 0.2.1. Preview version: 0.3.0rc2 (pre-release). Distribution: fidelis-memory. Import/CLI: fidelis.
 Repository: https://github.com/hermes-labs-ai/fidelis
 
 Install on macOS or Linux with Python 3.10+, Ollama, and nomic-embed-text:
 
 ```bash
-python3 -m pip install "fidelis-memory==0.3.0rc1"
+python3 -m pip install "fidelis-memory==0.3.0rc2"
 fidelis init
 fidelis mcp install --client codex
 ```
@@ -38,6 +38,7 @@ Ollama is required for memory operations, but health and MCP discovery remain
 available without it. Local storage is not application-encrypted; screening
 cannot detect every secret. Not a network-authenticated multi-tenant service.
 
+Long records use bounded embeddings. Back up and stop older stores before offline embedding-backfill.
 Reference: docs/full-reference.md
-Release notes: docs/releases/0.3.0rc1.md
+Release notes: docs/releases/0.3.0rc2.md
 Security: SECURITY.md

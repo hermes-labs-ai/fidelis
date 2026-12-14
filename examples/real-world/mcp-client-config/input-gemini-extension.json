@@ -4,7 +4,7 @@
       "command": "uvx",
       "args": [
         "--from",
-        "fidelis-memory==0.3.0rc1",
+        "fidelis-memory==0.3.0rc2",
         "fidelis",
         "mcp",
         "serve"

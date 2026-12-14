@@ -465,8 +465,8 @@ def cmd_seed(args):
 
     from fidelis.config import load
     sources = [Path(s) for s in args.sources]
-    cfg = load()
-    seed(
+    cfg = {} if args.dry_run else load()
+    stats = seed(
         sources=sources,
         base_url=_base_url(),
         cfg=cfg,
@@ -476,7 +476,14 @@ def cmd_seed(args):
         verbose=args.verbose,
         delay_ms=args.delay,
         use_add=args.add,
+        resend_legacy=args.resend_legacy,
+        adopt_legacy=args.adopt_legacy,
+        retry_queued=args.retry_queued,
     )
+    if stats["errors"]:
+        raise SystemExit(1)
+    if stats["queued"]:
+        raise SystemExit(2)
 
 
 def cmd_snapshot(args):
@@ -698,8 +705,15 @@ def main():
     p_seed = sub.add_parser("seed", help="Bulk-seed store from markdown/text files")
     p_seed.add_argument("sources", nargs="+", help="Dirs or files to seed from")
     p_seed.add_argument("--glob", default="*.md", help="File pattern (default: *.md)")
-    p_seed.add_argument("--dry-run", action="store_true", help="Show what would be sent, don't write")
-    p_seed.add_argument("--force", action="store_true", help="Re-seed even unchanged files")
+    p_seed.add_argument("--dry-run", action="store_true", help="Preview local chunk counts and sizes offline, without curation or writes")
+    p_seed.add_argument("--force", action="store_true", help="Rescan unchanged files, skipping acknowledged items")
+    recovery = p_seed.add_mutually_exclusive_group()
+    recovery.add_argument("--adopt-legacy", action="store_true",
+                          help="Trust older acknowledgements for this verified destination")
+    recovery.add_argument("--resend-legacy", action="store_true",
+                        help="Allow resending notes whose old checkpoints lack a server URL")
+    recovery.add_argument("--retry-queued", metavar="ID",
+                        help="Resubmit one receipt only after confirming replay failed")
     p_seed.add_argument("--verbose", "-v", action="store_true")
     p_seed.add_argument("--delay", type=int, default=0, help="ms between /store calls (default: 0)")
     p_seed.add_argument("--add", action="store_true", help="Use /add (mem0 extraction) instead of agent-curated /store")

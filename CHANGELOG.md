@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## 0.3.0rc2
+
+- Preview seed chunk counts offline with `--dry-run`, even with a curator configured.
+- Report queued and duplicate seed writes separately. Coordinate local seed
+  checkpoints by destination. Review [legacy imports](docs/releases/0.3.0rc2.md#upgrade-and-rollback)
+  before resending notes.
+- Publish previews only to PyPI and keep stable MCP Registry launches on 0.2.1.
+
 - Reject invalid MCP recall and recent result limits before reading any
   records. The error reports the supported range for each tool.
 - Embed long records in bounded windows so dense recall can match text
