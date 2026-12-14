@@ -612,6 +612,8 @@ The extension sends each prompt of at least three non-whitespace characters
 to the local Fidelis service to find up to three matching passages. Matching
 passages and their record IDs enter Pi's model context for that turn. A hosted
 model provider can receive them as part of the request. The extension uses
-read-only recall and continues without memory when the service is unavailable.
-For a custom port, set `FIDELIS_PORT` to the matching numeric service port in
-the shell that starts Pi.
+read-only recall and lets the turn continue when the service is unavailable.
+Fidelis writes the prompt's first 50 characters to its service log after a
+completed recall. Pi can save displayed passages and IDs in its session
+transcript when session saving is enabled. For a custom port, set `FIDELIS_PORT`
+to the matching numeric service port in the shell that starts Pi.
