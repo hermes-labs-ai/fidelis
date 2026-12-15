@@ -6,7 +6,9 @@ a 14-question balanced pilot that resumes into the full cohort. Earlier
 [Fidelis research](../BENCHMARK_INTEGRITY_AUDIT.md#5-hardset-routing--flag-disclose-not-block)
 used this public split for development, so treat it as a regression set. The
 local reader is pinned Qwen3.5 9B and the judge applies upstream rubrics with
-pinned GPT-OSS 20B. Compare scores only within the frozen protocol. Fetch the
+pinned GPT-OSS 20B with a 512-token generation limit. Keep the judge
+configuration from the manifest when reproducing an earlier run. Compare
+scores within the frozen protocol. Fetch the
 [MIT-licensed data](https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned)
 separately. The upstream rubric license and attribution are in [judge.py](judge.py).
 
