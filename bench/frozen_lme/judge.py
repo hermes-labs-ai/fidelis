@@ -44,7 +44,7 @@ JUDGE_CONFIG = {
     "model": "gpt-oss:20b",
     "digest": "17052f91a42e97930aa6e28a6c6c06a983e6a58dbb00434885a0cf5313e376f7",
     "think": "low",
-    "options": {"seed": 42, "temperature": 0, "num_ctx": 4096, "num_predict": 256},
+    "options": {"seed": 42, "temperature": 0, "num_ctx": 4096, "num_predict": 512},
     "keep_alive": "5m",
     "timeout_s": 120,
 }
