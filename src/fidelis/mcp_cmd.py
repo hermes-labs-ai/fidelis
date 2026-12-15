@@ -1468,7 +1468,11 @@ def _status_json_servers(path: Path, *, allow_comments: bool = False) -> dict:
 
 def _claude_user_config_path() -> Path:
     config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
-    return Path(config_dir) / ".claude.json" if config_dir else DEFAULT_SETTINGS
+    profile = Path(config_dir) if config_dir else DEFAULT_SETTINGS.parent / ".claude"
+    legacy_config = profile / ".config.json"
+    if legacy_config.is_file():
+        return legacy_config
+    return profile / ".claude.json" if config_dir else DEFAULT_SETTINGS
 
 
 def _claude_entry_matches(entry: object) -> bool:
@@ -1510,12 +1514,15 @@ def _cmd_claude_user_registration(*, install: bool) -> int:
     if not binary:
         print("error: Claude Code CLI not found on PATH", file=sys.stderr)
         return 1
-    command = [binary, "mcp", action, "--scope", "user", MCP_SERVER_NAME]
+    command = [binary, "mcp", action, "--scope", "user"]
     if install:
         if not MCP_SERVER_FILE.is_file():
             print("error: bundled Fidelis MCP server not found; reinstall Fidelis", file=sys.stderr)
             return 1
-        command.extend(["--transport", "stdio", "--", sys.executable, str(MCP_SERVER_FILE)])
+        command.extend(["--transport", "stdio", MCP_SERVER_NAME, "--", sys.executable,
+                        str(MCP_SERVER_FILE)])
+    else:
+        command.append(MCP_SERVER_NAME)
 
     try:
         result = subprocess.run(

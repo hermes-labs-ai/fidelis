@@ -5,6 +5,8 @@ import subprocess
 import sys
 from types import SimpleNamespace
 
+import pytest
+
 from fidelis import mcp_cmd
 
 
@@ -12,8 +14,14 @@ def args(*, settings=None, force=False):
     return SimpleNamespace(client="claude", settings=settings, scope=None, force=force)
 
 
-def test_native_lifecycle_uses_selected_profile_and_keeps_legacy_file(tmp_path, monkeypatch):
+@pytest.mark.parametrize("native_legacy_profile", (False, True))
+def test_native_lifecycle_uses_selected_profile_and_keeps_legacy_file(
+    tmp_path, monkeypatch, native_legacy_profile,
+):
     config_path = tmp_path / ".claude.json"
+    if native_legacy_profile:
+        config_path.write_text("{}")
+        config_path = tmp_path / ".config.json"
     legacy_path = tmp_path / "settings.local.json"
     entry = {"type": "stdio", "command": sys.executable, "args": [str(mcp_cmd.MCP_SERVER_FILE)]}
     legacy_path.write_text(json.dumps({"mcpServers": {"fidelis": entry}}))
@@ -44,7 +52,7 @@ def test_native_lifecycle_uses_selected_profile_and_keeps_legacy_file(tmp_path, 
     assert mcp_cmd.cmd_mcp_uninstall(args()) == 0
     assert mcp_cmd.cmd_mcp_status(args()) == 1
     assert calls == [
-        ["/fake/claude", "mcp", "add", "--scope", "user", "fidelis", "--transport", "stdio",
+        ["/fake/claude", "mcp", "add", "--scope", "user", "--transport", "stdio", "fidelis",
          "--", sys.executable, str(mcp_cmd.MCP_SERVER_FILE)],
         ["/fake/claude", "mcp", "remove", "--scope", "user", "fidelis"],
     ]
