@@ -65,9 +65,12 @@ buried evidence offsets, and recall after rollback. [Upgrade and rollback](docs/
   incomplete judgment in all five retrieval arms. The dense baseline also
   had one indexing failure. Search p95 was 41 ms for Fidelis, 74 ms for
   Mem0, 10.56 s for Hindsight, 1.53 ms for BM25, and 17 ms for dense
-  search. Keep the package and model identities, denominators, failures,
-  timing, and resource use for each run. Check timestamp sensitivity and
-  require complete paired inputs for statistical comparisons.
+  search. The run withheld paired statistical inference because of these
+  failures. Compare identical cohorts and evidence allowances, check
+  timestamp sensitivity, and require complete, failure-free paired inputs
+  before reporting statistical comparisons. Preserve unfavorable results,
+  package and model identities, denominators, failures, timing, and resource
+  use.
   [Runner #106](https://github.com/hermes-labs-ai/fidelis/pull/106) ·
   [Adapter comparisons #107](https://github.com/hermes-labs-ai/fidelis/pull/107) ·
   [Reproduction](bench/frozen_lme/README.md) ·
