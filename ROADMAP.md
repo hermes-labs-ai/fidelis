@@ -55,14 +55,17 @@ buried evidence offsets, and recall after rollback. [Upgrade and rollback](docs/
 - Replay the fixed-reader synthetic cases through the default MCP path when
   changing recall. Keep per-case evidence support, corrections, historical
   answers, justified abstention, and misses. [Issue #61](https://github.com/hermes-labs-ai/fidelis/issues/61)
-- The completed 500-question LongMemEval-S run tested 0.3.0rc2 under a common
-  reader and evidence allowance. Fidelis answered 230 correctly and supported
-  199 with a citation to a visible complete marked turn. The corresponding
-  counts were 234 and 198 for Mem0 raw, 242 and 210 for Hindsight raw, and
-  242 and 208 for BM25. Search p95 was 41 ms for Fidelis, 74 ms for Mem0,
-  10.56 s for Hindsight, and 1.53 ms for BM25. The run retained one failed
-  dense index and five incomplete judgments. Keep timestamp sensitivity and
-  require complete paired inputs for statistical comparisons.
+- The completed 500-question LongMemEval-S run tested 0.3.0rc2 with a Qwen3.5
+  9B reader, a GPT-OSS 20B judge, and a common evidence allowance. Fidelis
+  answered 230 correctly, with 199 citing a visible complete marked turn.
+  The corresponding counts were 234 and 198 for Mem0 raw (2.2.1), 242 and
+  210 for Hindsight raw (API slim 1.3.2), and 242 and 208 for the built-in
+  BM25 baseline. Search p95 was 41 ms for Fidelis, 74 ms for Mem0, 10.56 s
+  for Hindsight, and 1.53 ms for BM25. The run retained one failed dense
+  index and five incomplete judgments. Preserve frozen package and model
+  identities, failure counts, timing, and resource use for each comparison.
+  Keep timestamp sensitivity and require complete paired inputs for
+  statistical comparisons.
   [Runner #106](https://github.com/hermes-labs-ai/fidelis/pull/106) ·
   [Adapter comparisons #107](https://github.com/hermes-labs-ai/fidelis/pull/107) ·
   [Reproduction](bench/frozen_lme/README.md) ·
