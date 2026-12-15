@@ -60,11 +60,13 @@ buried evidence offsets, and recall after rollback. [Upgrade and rollback](docs/
   answered 230 correctly, with 199 citing a visible complete marked turn.
   The corresponding counts were 234 and 198 for Mem0 raw (2.2.1), 242 and
   210 for Hindsight raw (API slim 1.3.2), and 242 and 208 for the built-in
-  BM25 baseline. Search p95 was 41 ms for Fidelis, 74 ms for Mem0, 10.56 s
-  for Hindsight, and 1.53 ms for BM25. The run retained one failed dense
-  index and five incomplete judgments. Preserve frozen package and model
-  identities, failure counts, timing, and resource use for each comparison.
-  Keep timestamp sensitivity and require complete paired inputs for
+  BM25 baseline. Each count uses 500 questions per arm. The same question
+  received no credit after an incomplete judgment for each of these four
+  arms and the dense baseline. The dense baseline also had one indexing
+  failure. Search p95 was 41 ms for Fidelis, 74 ms for Mem0, 10.56 s for
+  Hindsight, and 1.53 ms for BM25. Keep the package and model identities,
+  denominators, failures, timing, and resource use for each run. Check
+  timestamp sensitivity separately and require complete paired inputs for
   statistical comparisons.
   [Runner #106](https://github.com/hermes-labs-ai/fidelis/pull/106) ·
   [Adapter comparisons #107](https://github.com/hermes-labs-ai/fidelis/pull/107) ·
