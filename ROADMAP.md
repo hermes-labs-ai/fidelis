@@ -60,14 +60,14 @@ buried evidence offsets, and recall after rollback. [Upgrade and rollback](docs/
   answered 230 correctly, with 199 citing a visible complete marked turn.
   The corresponding counts were 234 and 198 for Mem0 raw (2.2.1), 242 and
   210 for Hindsight raw (API slim 1.3.2), and 242 and 208 for the built-in
-  BM25 baseline. Each count uses 500 questions per arm. The same question
-  received no credit after an incomplete judgment for each of these four
-  arms and the dense baseline. The dense baseline also had one indexing
-  failure. Search p95 was 41 ms for Fidelis, 74 ms for Mem0, 10.56 s for
-  Hindsight, and 1.53 ms for BM25. Keep the package and model identities,
-  denominators, failures, timing, and resource use for each run. Check
-  timestamp sensitivity separately and require complete paired inputs for
-  statistical comparisons.
+  BM25 baseline. The dense baseline reached 218 and 187. Each count uses
+  500 questions per arm. The same question received no credit after an
+  incomplete judgment in all five retrieval arms. The dense baseline also
+  had one indexing failure. Search p95 was 41 ms for Fidelis, 74 ms for
+  Mem0, 10.56 s for Hindsight, 1.53 ms for BM25, and 17 ms for dense
+  search. Keep the package and model identities, denominators, failures,
+  timing, and resource use for each run. Check timestamp sensitivity and
+  require complete paired inputs for statistical comparisons.
   [Runner #106](https://github.com/hermes-labs-ai/fidelis/pull/106) ·
   [Adapter comparisons #107](https://github.com/hermes-labs-ai/fidelis/pull/107) ·
   [Reproduction](bench/frozen_lme/README.md) ·
@@ -80,4 +80,6 @@ buried evidence offsets, and recall after rollback. [Upgrade and rollback](docs/
   default. Qualify ranking changes on fresh, representative cases with the
   same result and evidence budgets. Require more correct, source-supported
   answers while preserving exact evidence, correction behavior, and
-  justified abstention.
+  justified abstention. Use a new frozen manifest for a full stable-package
+  comparison and verify declared-source behavior in a separate paired replay
+  before attributing any score change to source identity.
