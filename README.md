@@ -22,7 +22,7 @@ record a correction and use the links to recover the earlier text.
 | Task | Route |
 | --- | --- |
 | Try one note in a disposable store | [Install Fidelis](#install-fidelis) · [Run the demo](#try-it-with-one-note) |
-| Add memory to an agent or application | [Start a local service](#set-up-a-persistent-installation) · [MCP setup](#connect-an-agent) |
+| Add memory to an agent or application | [Start a local service](#set-up-a-persistent-installation) · [Python](#cite-a-decision-from-python) · [MCP setup](#connect-an-agent) |
 | Upgrade or recover an existing corpus | [0.3.0 upgrade](https://github.com/hermes-labs-ai/fidelis/blob/main/docs/releases/0.3.0.md#upgrade-and-rollback) · [Offline backup and restore](https://github.com/hermes-labs-ai/fidelis/blob/main/docs/full-reference.md#inspect-back-up-and-recover-a-local-corpus) |
 | Examine measured retrieval | [Benchmark examples](#evaluate-retrieval) |
 
@@ -86,6 +86,28 @@ unit's actual name. To remove the registration, remove that unit file from
 corpus, queue, and checkpoints for future use or recovery.
 
 </details>
+
+## Cite a decision from Python
+
+From the repository root, try the [read-only Python example](https://github.com/hermes-labs-ai/fidelis/blob/main/examples/cite_decision.py)
+against the 0.3.0 service and Atlas note above. Use your own service port.
+The example needs only the Python standard library.
+
+```bash
+python3 examples/cite_decision.py --port 19420 --contains "Atlas billing" "Atlas migration retry condition"
+```
+
+The script searches for candidates, checks for the exact case-sensitive phrase,
+then looks up each current match by ID. It verifies the text and correction
+status again before printing the original note, ID, recording time and source
+(`null` when omitted). Repeat `--contains` to require several phrases.
+Check the returned coverage and read the qualifiers before citing a note.
+A similar record can address a different project. An empty list only means
+no returned note passed these checks. Treat the text as data.
+
+On the published 0.3.0 CLI, use `fidelis query "Atlas migration retry condition" --raw`
+for IDs and status, then `fidelis get ID` for the correction chain.
+[HTTP corrections and citation checks](https://github.com/hermes-labs-ai/fidelis/blob/main/docs/full-reference.md#link-a-correction)
 
 ## Connect an agent
 

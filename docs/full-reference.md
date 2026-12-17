@@ -99,6 +99,9 @@ JSON POST requests use `Content-Type: application/json`.
 Health samples `index_lag` in the background when Chroma supplies a native
 pending-index count. The field is `null` while the metric is unknown or
 unavailable. Fidelis's own queued writes still appear in `queued`.
+A count of `-1` means the count is unknown. Check `store_loaded`,
+`probe_refreshing` and `read_ready` before interpreting a startup probe.
+The published 0.3.0 CLI and MCP can display this sentinel while the store loads.
 
 ### Link a correction
 
@@ -124,12 +127,16 @@ Health and discovery remain available.
 
 ### Cite a decision
 
+The [read-only Python example](../examples/cite_decision.py) runs against a
+local 0.3.0 service. [Run it with a sample note](../README.md#cite-a-decision-from-python).
+
 1. Read `memories` from `/query` or `/recall_hybrid`. Check
    [retrieval coverage](#retrieval-coverage) and whether the text actually
    answers the question. Even a complete search can return unrelated hits.
    If no record supports the answer, leave the question unanswered.
 2. Check each hit's `temporal.status`. The default view puts current records
-   first and retains earlier ones. If `temporal.index` is `unavailable`,
+   first and retains earlier ones. Sorting by score again can put an older
+   decision back on top. Check for separate `supersession` flags too. If `temporal.index` is `unavailable`,
    supersession is unknown even when the status says `current`.
 3. Use the hit's `id` with `/get` in the same store and namespace. Verify the
    exact quote against `text` and cite the ID and declared `source` when
@@ -140,7 +147,8 @@ In 0.3.0, `limit` sets the initial relevance window (`min(limit, top_k)` for
 hybrid). A superseded hit can bring in a replacement already found by the
 search. With `limit: 1` you can receive both records. The extra hit's
 `pulled_by.supersedes` identifies the record that brought it into view.
-MCP `fidelis_recall` caps its display at the requested limit.
+For a fixed-size client, check status and relevance before applying your
+own cap. MCP `fidelis_recall` caps its display at the requested limit.
 
 Use `historical: true` to keep relevance order and skip extra replacements.
 Use `as_of` with an ISO-8601 timestamp to [evaluate records at that
