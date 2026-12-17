@@ -94,15 +94,69 @@ def _get(path: str) -> dict:
         _server_error(e)
 
 
-def _print_memories(memories: list, method: str = ""):
+def _temporal_label(temporal: dict, *, unavailable: bool = False) -> str:
+    """Preserve validity warnings even when correction links can't be checked."""
+    status = temporal.get("status") or "unknown"
+    label = status
+    if status == "superseded" and temporal.get("superseded_by"):
+        label += f" by {', '.join(temporal['superseded_by'])}"
+    elif status == "expired" and temporal.get("valid_to"):
+        label += f" (valid_to {temporal['valid_to']})"
+    elif status == "not_yet_valid" and temporal.get("valid_from"):
+        label += f" (valid_from {temporal['valid_from']})"
+    if unavailable or temporal.get("index") == "unavailable":
+        warning = "supersession unknown (temporal index unavailable)"
+        return warning if status in ("current", "unknown") else f"{label}, {warning}"
+    return label
+
+
+def _print_search(result: dict, *, raw: bool) -> None:
+    _raise_response_error(result, raw=raw)
+    status = (
+        result.get("retrieval_status")
+        or result.get("status")
+        or result.get("legacy_retrieval_status")
+    )
+    # The opt-in evidence envelope carries the same hits under "evidence".
+    memories = result.get("memories", result.get("evidence", []))
+    coverage = result.get("retrieval_coverage") or {}
+    query_coverage = coverage.get("query_coverage")
+    failed = query_coverage == "failed" or status == "failed"
+    if raw:
+        print(json.dumps(result, indent=2))
+    if failed and not memories:
+        if not raw:
+            print("Error: memory search failed.", file=sys.stderr)
+        raise SystemExit(1)
+    if raw:
+        return
+    if status == "not_needed":
+        print("Memory retrieval not needed.")
+        return
+    incomplete = status in ("degraded_evidence", "incomplete_evidence")
+    if failed or query_coverage == "partial" or incomplete:
+        print("Warning: search may be incomplete. Check --raw for details.", file=sys.stderr)
+    history = coverage.get("historical_index")
+    if history in ("legacy_unverified", "partial"):
+        state = "unverified" if history == "legacy_unverified" else "partial"
+        print(f"Warning: historical embedding coverage is {state}.", file=sys.stderr)
+    method = result.get("method")
     if not memories:
-        print("No memories found." + (f" (method: {method})" if method else ""))
+        message = "Search did not run." if query_coverage == "not_run" else "No memories returned."
+        print(message + (f" (method: {method})" if method else ""))
         return
     tag = f" [{method}]" if method else ""
     print(f"{len(memories)} memories{tag}:\n")
     for i, m in enumerate(memories, 1):
-        score = f"  score {m['score']:.3f}" if "score" in m else ""
-        print(f"  [{i}]{score}")
+        score = f"  score {m['score']:.3f}" if m.get("score") is not None else ""
+        temporal = m.get("temporal") or {}
+        label = _temporal_label(temporal)
+        pointer = m.get("supersession") or {}
+        if pointer.get("status"):
+            flag = f"flagged {pointer['status']}"
+            label = flag if label == "current" else f"{label}, {flag}"
+        recorded = temporal.get("recorded_at") or "unknown"
+        print(f"  [{i}] id={m.get('id') or 'unknown'} [{label}] recorded={recorded}{score}")
         print(f"      {m['text']}")
         print()
 
@@ -117,11 +171,7 @@ def cmd_recall(args):
     }
     if args.since:
         payload["since"] = args.since
-    result = _post("/orient", payload)
-    if args.raw:
-        print(json.dumps(result, indent=2))
-        return
-    _print_memories(result.get("memories", []), result.get("method", ""))
+    _print_search(_post("/orient", payload), raw=args.raw)
 
 
 def cmd_recall_legacy(args):
@@ -132,11 +182,7 @@ def cmd_recall_legacy(args):
     }
     if args.since:
         payload["since"] = args.since
-    result = _post("/recall", payload)
-    if args.raw:
-        print(json.dumps(result, indent=2))
-        return
-    _print_memories(result.get("memories", []), result.get("method", ""))
+    _print_search(_post("/recall", payload), raw=args.raw)
 
 
 def cmd_orient(args):
@@ -151,18 +197,7 @@ def cmd_orient(args):
             "turn_id": getattr(args, "turn_id", "unavailable"),
         },
     )
-    if args.raw:
-        print(json.dumps(result, indent=2))
-        return
-    retrieval_status = (
-        result.get("retrieval_status")
-        or result.get("legacy_retrieval_status")
-        or result.get("status")
-    )
-    if retrieval_status == "not_needed":
-        print("Memory retrieval not needed.")
-        return
-    _print_memories(result.get("memories", []), result.get("method", ""))
+    _print_search(result, raw=args.raw)
 
 
 def cmd_inquire(args):
@@ -213,19 +248,12 @@ def cmd_recall_hybrid(args):
         "tier": args.tier,
         "top_k": args.top_k,
     }
-    result = _post("/recall_hybrid", payload)
-    if args.raw:
-        print(json.dumps(result, indent=2))
-        return
-    _print_memories(result.get("memories", []), result.get("method", ""))
+    _print_search(_post("/recall_hybrid", payload), raw=args.raw)
 
 
 def cmd_query(args):
     result = _post("/query", {"text": args.query, "limit": args.limit})
-    if args.raw:
-        print(json.dumps(result, indent=2))
-        return
-    _print_memories(result.get("memories", []))
+    _print_search(result, raw=args.raw)
 
 
 def _raise_response_error(result: dict, *, raw: bool) -> None:
@@ -249,17 +277,17 @@ def _recent_limit(value: str) -> int:
     return limit
 
 
-def _print_chain(entries: list, label: str) -> None:
+def _print_chain(entries: list, label: str, *, unavailable: bool, forward: bool = False) -> None:
     print(f"{label}:")
     if not entries:
-        print("  (nothing)")
+        print("  (unknown)" if unavailable and forward else "  (nothing)")
         return
     for entry in entries:
         if not isinstance(entry, dict):
             continue
         recorded = entry.get("recorded_at") or "unknown"
         print(
-            f"  {entry.get('id')} [{entry.get('status', 'current')}] "
+            f"  {entry.get('id')} [{_temporal_label(entry, unavailable=unavailable)}] "
             f"recorded {recorded} {entry.get('text', '')}"
         )
 
@@ -276,19 +304,17 @@ def cmd_get(args):
     print(f"text: {result.get('text', '')}")
     if result.get("source"):
         print(f"source: {result['source']}")
-    status = temporal.get("status", "current")
-    status_line = f"status: {status}"
-    if status == "superseded" and temporal.get("superseded_by"):
-        status_line += f" (superseded by {', '.join(temporal['superseded_by'])})"
-    elif status == "expired":
-        status_line += f" (valid_to {temporal.get('valid_to')})"
-    elif status == "not_yet_valid":
-        status_line += f" (valid_from {temporal.get('valid_from')})"
-    print(status_line)
+    unavailable = result.get("index") == "unavailable" or temporal.get("index") == "unavailable"
+    print(f"status: {_temporal_label(temporal, unavailable=unavailable)}")
     print(f"recorded_at: {temporal.get('recorded_at') or 'unknown'}")
-    _print_chain(result.get("supersedes") or [], "supersedes (oldest last)")
-    _print_chain(result.get("superseded_by") or [], "superseded_by (newest last)")
-    if result.get("index") == "unavailable":
+    _print_chain(
+        result.get("supersedes") or [], "supersedes (oldest last)", unavailable=unavailable,
+    )
+    _print_chain(
+        result.get("superseded_by") or [], "superseded_by (newest last)",
+        unavailable=unavailable, forward=True,
+    )
+    if unavailable:
         print("(temporal index unavailable -- chain may be incomplete)")
 
 
@@ -303,9 +329,13 @@ def cmd_recent(args):
         return
 
     records = result.get("records", [])
+    unavailable = result.get("index") == "unavailable"
     if not records:
         note = result.get("note")
-        print(f"0 memories.{f' {note}' if note else ''}")
+        message = "0 memories."
+        if unavailable:
+            message = "Recent memories unavailable (temporal index unavailable)."
+        print(message + (f" {note}" if note else ""))
         return
     since_note = f" since {args.since}" if args.since else ""
     print(f"{len(records)} memories{since_note} (kind={args.kind}):")
@@ -316,7 +346,7 @@ def cmd_recent(args):
         correction = f" supersedes={','.join(supersedes)}" if supersedes else ""
         print(
             f"  [{index}] id={record.get('id')} "
-            f"[{record.get('status', 'current')}] recorded={recorded}"
+            f"[{_temporal_label(record, unavailable=unavailable)}] recorded={recorded}"
             f"{source}{correction}"
         )
         print(f"      {record.get('text', '')}")
