@@ -24,10 +24,13 @@ def post(port, path, **fields):
 
 
 def current(record):
-    state = record["temporal"]
-    if state.get("index") != "ok":
+    state = record.get("temporal")
+    if (not isinstance(state, dict) or state.get("index") != "ok"
+            or record.get("index", "ok") != "ok"):
         raise RuntimeError("Cannot check correction status")
-    return state["status"] == "current" and not record.get("supersession")
+    return state["status"] == "current" and not (
+        record.get("supersession") or record.get("superseded_by") or state.get("superseded_by")
+    )
 
 
 def find_candidates(port: int, question: str, required: list[str]) -> dict:

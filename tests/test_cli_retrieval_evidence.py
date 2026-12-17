@@ -76,7 +76,8 @@ def test_search_failure_is_not_an_empty_result(monkeypatch, capsys, raw, result)
 
 def test_evidence_envelope_preserves_partial_results_and_skip(monkeypatch, capsys):
     result = {
-        "evidence": [{"id": "a", "text": "partial result"}],
+        "evidence": [{"id": "a", "text": "partial result",
+                      "exact_text_group": {"suppressed_count": 1}}],
         "retrieval_coverage": {
             "query_coverage": "partial", "historical_index": "legacy_unverified",
         },
@@ -84,6 +85,7 @@ def test_evidence_envelope_preserves_partial_results_and_skip(monkeypatch, capsy
     run(monkeypatch, result, "recall", "example")
     output = capsys.readouterr()
     assert "id=a" in output.out and "partial result" in output.out
+    assert "1 more with identical text" in output.out
     assert "incomplete" in output.err and "unverified" in output.err
     run(monkeypatch, {"legacy_retrieval_status": "not_needed"}, "orient", "thanks")
     assert "not needed" in capsys.readouterr().out
@@ -116,3 +118,48 @@ def test_browse_without_index_distinguishes_unknown_from_empty(monkeypatch, caps
     run(monkeypatch, {"index": "unavailable", "records": []}, "recent")
     output = capsys.readouterr().out
     assert "unavailable" in output and "0 memories" not in output
+
+
+def test_no_supported_result_keeps_hits_with_warning(monkeypatch, capsys):
+    from fidelis.evidence_status import build_evidence_envelope
+
+    result = build_evidence_envelope(
+        query="How did the gateway change from before to now?",
+        result={
+            "retrieval_status": "ok",
+            "records": [{"id": "atlas", "metadata": {"source": "Atlas log"},
+                         "text": "Atlas maintenance tomorrow", "temporal": {"status": "current"}}],
+        },
+    )
+    assert result["status"] == "no_supported_result"
+    run(monkeypatch, result, "recall", "gateway change")
+    output = capsys.readouterr()
+    assert "id=atlas [current]" in output.out
+    assert "no supported result" in output.err
+
+
+@pytest.mark.parametrize("raw", [True, False])
+def test_older_failed_envelope_without_coverage(monkeypatch, capsys, raw):
+    result = {
+        "legacy_retrieval_status": "no_supported_result_in_bounded_window",
+        "status": "degraded_evidence",
+        "source_health": [{"source": "atomic_memory", "state": "error", "actual_path": "none"}],
+        "evidence": [],
+    }
+    with pytest.raises(SystemExit) as exc:
+        run(monkeypatch, result, "recall", "gateway", *(["--raw"] if raw else []))
+    assert exc.value.code == 1
+    output = capsys.readouterr()
+    if raw:
+        assert json.loads(output.out) == result
+    else:
+        assert "failed" in output.err
+
+
+def test_legacy_skip_and_degraded_result(monkeypatch, capsys):
+    run(monkeypatch, {"legacy_retrieval_status": "not_needed", "status": "ok"}, "orient", "hi")
+    assert "not needed" in capsys.readouterr().out
+    for fields in ({"degraded": True}, {"method": "hybrid_fallback_no_embed_error"}):
+        run(monkeypatch, {"memories": [{"text": "older"}], **fields}, "recall", "test")
+        output = capsys.readouterr()
+        assert "older" in output.out and "incomplete" in output.err

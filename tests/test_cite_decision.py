@@ -58,3 +58,14 @@ def test_unverified_evidence_is_an_error(monkeypatch, change):
 def test_failed_search_is_not_absence(monkeypatch):
     with pytest.raises(RuntimeError, match="Search"):
         lookup(monkeypatch, [], coverage={"query_coverage": "failed"})
+
+
+@pytest.mark.parametrize("change", [{"index": "unavailable"}, {"temporal": None}])
+def test_correction_status_must_be_available(monkeypatch, change):
+    with pytest.raises(RuntimeError, match="correction"):
+        lookup(monkeypatch, [NOTE], {**NOTE, **change})
+
+
+def test_contradictory_chain_cannot_establish_current(monkeypatch):
+    linked = {**NOTE, "superseded_by": [{"id": "later"}]}
+    assert lookup(monkeypatch, [NOTE], linked)["candidates"] == []
