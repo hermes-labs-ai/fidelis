@@ -405,9 +405,11 @@ def cmd_add(args):
 
 
 def cmd_health(args):
+    from fidelis.diagnostics import format_health_count
+
     result = _get("/health")
     status = result.get("status", "unknown")
-    count = result.get("count", "?")
+    count = format_health_count(result)
     version = result.get("version", "?")
     calibrated = "yes" if result.get("calibrated") else "no"
     has_snapshot = "yes" if result.get("snapshot") else "no"
