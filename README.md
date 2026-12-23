@@ -14,6 +14,8 @@ inside a long record.
 
 </div>
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-hermes-labs-ai-fidelis-63203b0a/badge.svg)](https://www.tensorblock.co/mcp/servers/github-hermes-labs-ai-fidelis-63203b0a)
+
 A summary might say a billing migration rolled back. The original note explains
 why and records the decision to wait for the idempotency fix. Fidelis returns
 that wording with a record ID and the matching passage. When a decision changes,
