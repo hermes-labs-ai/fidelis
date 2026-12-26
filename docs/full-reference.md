@@ -2,17 +2,10 @@
 
 ## Install and run
 
-Choose a new virtual environment path for a fresh installation. For an
+For a fresh installation, follow [Install Fidelis](../README.md#install-fidelis),
+then choose the [disposable demo](../README.md#try-it-with-one-note) or the
+[persistent service](../README.md#set-up-a-persistent-installation). For an
 existing store, follow the [upgrade procedure](releases/0.3.0.md#upgrade-and-rollback).
-
-```bash
-python3 -m venv .venv-fidelis-0.3.0
-source .venv-fidelis-0.3.0/bin/activate
-python3 -m pip install "fidelis-memory==0.3.0"
-ollama pull nomic-embed-text
-fidelis init
-fidelis mcp install --client codex
-```
 
 Use `fidelis-server` for foreground operation. Default HTTP address:
 `http://127.0.0.1:19420`. Both client and server honor `FIDELIS_PORT` before the
@@ -93,7 +86,7 @@ JSON POST requests use `Content-Type: application/json`.
 | Endpoint | Request | Behavior |
 |---|---|---|
 | `GET /health` | — | Version, availability, store/queue state; does not require eager model boot |
-| `POST /store` | `{"text":"fact"}` | Verbatim write; optional temporal fields, ID and metadata |
+| `POST /store` | `{"text":"fact"}` | Verbatim write with optional top-level temporal fields and `source`. Keep the returned `id`. |
 | `POST /query` | `{"text":"question","limit":5}` | Fast local vector search with temporal presentation |
 | `POST /get` | `{"id":"record-id"}` | Full record and correction chain |
 | `POST /recent` | `{"limit":10,"kind":"all"}` | Latest recorded entries; `kind:"corrections"` selects replacements |
@@ -103,22 +96,27 @@ JSON POST requests use `Content-Type: application/json`.
 | `POST /add` | `{"text":"raw material"}` | Optional model extraction; separate from verbatim store |
 | `GET /replay` | — | Request queued-write replay |
 
-Retrieval requests accept `as_of` as an ISO-8601 timestamp. The normal current
-view retains historical records with explicit labels; callers should inspect
-status, not assume every hit is current. Limits bound the result count.
-
 Health samples `index_lag` in the background when Chroma supplies a native
 pending-index count. The field is `null` while the metric is unknown or
 unavailable. Fidelis's own queued writes still appear in `queued`.
+A count of `-1` means the count is unknown. Check `store_loaded`,
+`probe_refreshing` and `read_ready` before interpreting a startup probe.
+The published 0.3.0 CLI and MCP can display this sentinel while the store loads.
 
-Example correction through HTTP:
+### Link a correction
+
+With the default 0.3.0 server, omit `id` from `/store`. The server ignores a
+valid caller-supplied ID and reports `id_ignored: true`. Caller-selected IDs require
+relation envelopes (`COGITO_RELATION_ENVELOPES_V1=1`). Check the HTTP status
+and [write acknowledgement](#write-acknowledgements). For `stored` or
+`duplicate`, replace `earlier-id` in this `/store` request with the returned `id`.
+For `queued`, confirm replay with `/get` before linking the record.
 
 ```json
 {"text":"The Atlas release window starts at 10:00 UTC.","supersedes":["earlier-id"],"valid_from":"2026-02-01T00:00:00Z"}
 ```
 
-The `supersedes` target must exist in the configured namespace. HTTP clients
-should check both status codes and response bodies. A stored write echoes
+The `supersedes` target must exist in the configured namespace. A stored write echoes
 the accepted validity dates, supersession links, and source. With
 `COGITO_TEMPORAL_V1=0`, the server rejects new temporal declarations and
 keeps queued dates and supersession declarations pending until temporal
@@ -126,6 +124,37 @@ writes are enabled. A queued source-only write preserves its source
 during replay.
 Memory operations can return 503 when the backing store cannot load.
 Health and discovery remain available.
+
+### Cite a decision
+
+The [read-only Python example](../examples/cite_decision.py) runs against a
+local 0.3.0 service. [Run it with a sample note](../README.md#cite-a-decision-from-python).
+
+1. Read `memories` from `/query` or `/recall_hybrid`. Check
+   [retrieval coverage](#retrieval-coverage) and whether the text actually
+   answers the question. Even a complete search can return unrelated hits.
+   If no record supports the answer, leave the question unanswered.
+2. Check each hit's `temporal.status`. The default view puts current records
+   first and retains earlier ones. Sorting by score again can put an older
+   decision back on top. Check for separate `supersession` flags too. If `temporal.index` is `unavailable`,
+   supersession is unknown even when the status says `current`.
+3. Use the hit's `id` with `/get` in the same store and namespace. Verify the
+   exact quote against `text` and cite the ID and declared `source` when
+   present. The `source` in `matched_spans` (such as `lexical`) describes the
+   search method. Identical text can belong to different records.
+
+In 0.3.0, `limit` sets the initial relevance window (`min(limit, top_k)` for
+hybrid). A superseded hit can bring in a replacement already found by the
+search. With `limit: 1` you can receive both records. The extra hit's
+`pulled_by.supersedes` identifies the record that brought it into view.
+For a fixed-size client, check status and relevance before applying your
+own cap. MCP `fidelis_recall` caps its display at the requested limit.
+
+Use `historical: true` to keep relevance order and skip extra replacements.
+Use `as_of` with an ISO-8601 timestamp to [evaluate records at that
+instant](#record-model). These options are independent. For a past decision,
+keep the search hit's temporal status because `/get` shows the current
+correction chain.
 
 ## Read-only CLI browsing
 
@@ -166,6 +195,14 @@ sidecar, to a new directory. Keep the printed SHA-256 separately from the
 backup so you can verify the copy later. The backup contains private memory
 text. Store it on trusted storage.
 
+For full installation recovery, also save the configured queue, including dead
+letters and journals, seed checkpoints and write holds, watcher ledger, and
+service and client configuration while writers are stopped. Use the
+[upgrade checklist](releases/0.3.0.md#upgrade-and-rollback) for the file paths
+and restore these from the same point in time as the native store. Keep
+importers and watchers paused during a service rehearsal. A separate candidate
+port and queue still share the account's checkpoint files.
+
 ```bash
 fidelis corpus backup --store "$store_dir" --output "$backup_dir"
 fidelis corpus restore --backup "$backup_dir" --output "$recovery_dir" \
@@ -180,13 +217,11 @@ publishes `data`, choose another new directory and retry.
 Use the returned `store` path with the original collection, namespace,
 compatible Fidelis environment, and embedding model. Before accepting writes,
 start one server against that path and check known IDs and correction history
-with `fidelis get`, then run a representative recall. Keep the original store
-and backup until those checks pass. For a release rollback, use a pre-upgrade
-backup and verify the older environment against that restored copy. Keep the
-service configuration, queue, and seed checkpoints together with the corpus
-backup they describe. When rolling back to an earlier backup, restore the
-queue and checkpoints saved at the same point before restarting writers.
-Retain any post-upgrade writes and their checkpoints in a separate copy.
+with `fidelis get`, then run a representative recall. Check replay status and
+[verify pending receipts](#seed-acknowledgements) before retrying them. Keep the
+original store and backup until those checks pass. For a release rollback, use
+a pre-upgrade backup and verify the older environment against that restored
+copy. Retain any post-upgrade writes and their checkpoints in a separate copy.
 
 Run the [synthetic upgrade and rollback proof](../scripts/verify_corpus_upgrade.py)
 with the published 0.2.2 wheel, a separate 0.3.0 environment, and local
@@ -203,6 +238,9 @@ The command is available in builds that list `embedding-backfill` in
 an isolated Python 3.10 or newer environment with `python -m pip install .`.
 The offline command uses the macOS and Linux store lease. Use matching builds
 of the service and MCP client when upgrading.
+
+For a release upgrade, verify the restored copy with the original embedding
+model first. Change models in a separate backfill and verify recall again.
 
 New verbatim writes use strict embedding windows and record the embedding
 model digest alongside their canonical vector. Recall ranks canonical vectors
@@ -415,6 +453,15 @@ Once dependencies recover, request `GET /replay` and verify the original ID with
 dead sources themselves are never automatically retried.
 
 ## MCP contracts
+
+For Claude Code with the published 0.3.0 package, use the
+[native registration in the setup guide](../README.md#connect-an-agent).
+Check its user-scope entry in Claude Code and verify tool discovery after restart.
+
+If an earlier Fidelis installer wrote an entry to
+`~/.claude/settings.local.json`, manage that entry with the explicit
+`--settings ~/.claude/settings.local.json` option. Use the native
+user-scope command for new registrations.
 
 `fidelis mcp status --client CLIENT` inspects the saved registration for Claude
 Code (`claude`, the default), Codex, Cursor, Copilot CLI, Gemini CLI, or OpenClaw.

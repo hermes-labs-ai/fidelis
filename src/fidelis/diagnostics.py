@@ -141,6 +141,17 @@ def check_dependencies() -> None:
         )
 
 
+def format_health_count(health: dict) -> str:
+    """Render the count at probe time, before a later /stats call can load the store."""
+    if health.get("store_loaded") is False:
+        return "unknown (store not loaded at health check)"
+    count = health.get("count")
+    refreshing = health.get("probe_refreshing") is True
+    if type(count) is not int or count < 0:
+        return "unknown (health check in progress)" if refreshing else "unknown"
+    return f"{count} (cached, health check in progress)" if refreshing else str(count)
+
+
 def _check_server(base_url: str, config_port: int) -> str:
     """Inspect the same loopback port used by regular client commands."""
     try:

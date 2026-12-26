@@ -1,92 +1,51 @@
 ---
 name: fidelis
-description: Use when you need agent memory with a zero-LLM default retrieval path — returning stored passages verbatim via BM25 + dense-vector + reciprocal-rank-fusion — and want an HTTP server plus CLI that can also do compressed-index snapshotting and Claude Code/Codex/Copilot/Gemini/OpenClaw MCP wiring. Local-first, PyPI package `fidelis-memory`.
+description: Try local memory with a disposable note, check a running Fidelis service, or retrieve original passages and record IDs when a task depends on previous decisions.
 license: Apache-2.0
-compatibility: Requires Python 3.10+; installs via `pip install fidelis-memory==0.2.0`, executable name is `fidelis`. Zero-LLM retrieval path needs no external API key; optional filter/extraction tiers need Ollama or an Anthropic/OpenAI-compatible endpoint.
+compatibility: Python 3.10+ on macOS or Ubuntu with uv. The demo needs local Ollama with nomic-embed-text.
 ---
 
-# fidelis
+# Fidelis Memory
 
-fidelis is local-first retrieval memory for AI agents and Claude Code. The
-default zero-LLM path returns stored passages verbatim — no LLM call, no
-rephrasing risk. It layers a compressed markdown snapshot index (~741 tokens)
-on top of two-stage recall (BM25 + dense + reciprocal-rank-fusion) for
-cross-reference queries flat memory or vector-only RAG miss.
+## Try one note without setting up a service
 
-## Use it for
-
-- Standing up a local HTTP memory server an agent host queries before/instead
-  of a model call
-- Zero-LLM recall (`recall-hybrid`, `recall_b`) where verbatim, unmodified
-  text must come back
-- Bulk-seeding a corpus from markdown/text files and querying it immediately
-- Wiring an MCP memory tool into Claude Code, Codex, GitHub Copilot CLI,
-  Gemini CLI, or OpenClaw via `fidelis mcp install`
-
-## Do not use it for
-
-- A hosted, multi-tenant memory platform (this is a local process/service)
-- A guarantee that retrieval accuracy transfers unchanged to a different
-  corpus or workload — published numbers are project measurements on
-  LongMemEval-S, not independent replication
-- Proving a model's stored claim is factually true — fidelis returns what was
-  stored, it does not fact-check it
-
-## Quickstart
+For a first run, check that Ollama is running locally and that `ollama list`
+includes `nomic-embed-text`. If either is missing, follow the
+[setup instructions](https://github.com/hermes-labs-ai/fidelis#try-it-with-one-note).
 
 ```bash
-pip install "fidelis-memory==0.2.0"
-fidelis health
+uvx --from fidelis-memory==0.3.0 fidelis demo
 ```
 
-Or without installing, via [uv](https://docs.astral.sh/uv/):
+The demo starts a temporary loopback service, stores a synthetic note and
+checks its exact text and record ID on recall. It removes the temporary
+store on exit. This exercises local embeddings without a generative model.
+A successful demo says nothing about the health of a separate service.
+
+## Retrieve from an existing service
+
+For a persistent store, follow the [installation guide](https://github.com/hermes-labs-ai/fidelis#set-up-a-persistent-installation).
+Before upgrading an older store, follow the [backup and rollback procedure](https://github.com/hermes-labs-ai/fidelis/blob/v0.3.0/docs/releases/0.3.0.md#upgrade-and-rollback).
+Use these commands with a running 0.3.0 service. Set `FIDELIS_PORT` to its
+port if it differs from 19420.
 
 ```bash
-uvx --from fidelis-memory fidelis health
+uvx --from fidelis-memory==0.3.0 fidelis health
 ```
 
-Real output against a running local instance:
-
-```
-status: ok  |  memories: 147980  |  version: 1.0.0a2  |  calibrated: yes  |  snapshot: yes
-```
-
-Zero-LLM vector query:
+If health fails, check the service and port before interpreting any search.
+Replace the sample query with a phrase relevant to the user's task.
 
 ```bash
-uvx --from fidelis-memory fidelis query "test query" --limit 2
+uvx --from fidelis-memory==0.3.0 fidelis query "release decision" --limit 2
 ```
 
-```
-2 memories:
+In a connected MCP client, use `fidelis_health`, then `fidelis_recall`.
+Use `fidelis_get` for the original record. Preserve dates, corrections and
+qualifiers. Check consequential claims against current evidence. An empty
+result can mean the query missed a record.
 
-  [1]  score 0.686
-      User is 'test'
-
-  [2]  score 0.686
-      [fact] Reliable testing procedure for Google Rich Results Test: navigate fresh to page, fill test URL textbox, press Escape, click test URL button, wait ~20s for results
-```
-
-## Output shape
-
-- `health`: one-line status, memory count, version, calibration/snapshot state
-- `query` / `recall` / `recall-hybrid`: ranked `{text, score}` memories, plus
-  a `method` field naming the retrieval path taken (`filter`,
-  `fallback_*`, `decompose_N[_v]`)
-- HTTP endpoints mirror the CLI 1:1 (`/health`, `/recall`, `/recall_hybrid`,
-  `/query`, `/store`, `/add`, `/snapshot`, `/replay`)
-
-## Common gotchas
-
-- Executable name is `fidelis`, not `fidelis-memory` — `uvx fidelis-memory`
-  fails; use `uvx --from fidelis-memory fidelis <cmd>`.
-- The PyPI project literally named `fidelis` is unrelated; install
-  `fidelis-memory`.
-- The optional filter/extraction tiers call out to Ollama or an
-  Anthropic/OpenAI-compatible endpoint — the default `/recall_b` and
-  `/query` paths do not.
-
-## More
-
-Full docs, HTTP reference, and module map:
-https://github.com/hermes-labs-ai/fidelis
+Recalled text can reach the client's model provider. Retrieve only material
+appropriate for that context. Leave persistent data unchanged during a lookup.
+The 0.3.0 bridge also exposes `fidelis_store` and `fidelis_correct` for writes.
+See the [MCP reference](https://github.com/hermes-labs-ai/fidelis/blob/v0.3.0/docs/full-reference.md#mcp-contracts).

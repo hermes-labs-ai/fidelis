@@ -43,9 +43,10 @@ def snapshot(path):
 @pytest.fixture
 def isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.delenv("COPILOT_HOME", raising=False)
     monkeypatch.delenv("OPENCLAW_CONFIG_PATH", raising=False)
-    monkeypatch.setattr(mcp_cmd, "DEFAULT_SETTINGS", tmp_path / ".claude/settings.local.json")
+    monkeypatch.setattr(mcp_cmd, "DEFAULT_SETTINGS", tmp_path / ".claude.json")
     monkeypatch.setattr(mcp_cmd, "CURSOR_SETTINGS", tmp_path / ".cursor/mcp.json")
     project = tmp_path / "project"
     project.mkdir()
@@ -319,7 +320,7 @@ def test_openclaw_nonregular_settings_are_not_sent_to_native_cli(isolated, monke
 @pytest.mark.parametrize("client", ("claude", "openclaw"))
 def test_status_dangling_config_symlink_is_unavailable(client, isolated, monkeypatch, capsys):
     path = config_path(client)
-    path.parent.mkdir(parents=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.symlink_to(isolated / "missing.json")
     monkeypatch.setattr(mcp_cmd.subprocess, "run", lambda *a, **kw: pytest.fail("started native CLI"))
     assert mcp_cmd.cmd_mcp_status(arguments(client)) == 1
@@ -529,6 +530,7 @@ else:
     env = {**os.environ, "HOME": str(home), "PATH": str(bin_dir),
            "PYTHONPATH": str(Path(mcp_cmd.__file__).parents[1]),
            "PYTHONDONTWRITEBYTECODE": "1", "STATUS_PAYLOAD": str(payload)}
+    env.pop("CLAUDE_CONFIG_DIR", None)
     env.pop("COPILOT_HOME", None)
     env.pop("OPENCLAW_CONFIG_PATH", None)
 
@@ -546,7 +548,7 @@ else:
     assert list(home.rglob("*")) == []
     for client in CLIENTS:
         entry = current_entry(client)
-        path = home / {"claude": ".claude/settings.local.json", "cursor": ".cursor/mcp.json",
+        path = home / {"claude": ".claude.json", "cursor": ".cursor/mcp.json",
                        "copilot": ".copilot/mcp-config.json", "gemini": ".gemini/settings.json",
                        "openclaw": ".openclaw/openclaw.json", "codex": "unused.json"}[client]
         if client != "codex":

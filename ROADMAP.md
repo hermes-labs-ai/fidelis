@@ -55,17 +55,34 @@ buried evidence offsets, and recall after rollback. [Upgrade and rollback](docs/
 - Replay the fixed-reader synthetic cases through the default MCP path when
   changing recall. Keep per-case evidence support, corrections, historical
   answers, justified abstention, and misses. [Issue #61](https://github.com/hermes-labs-ai/fidelis/issues/61)
-- Complete the frozen 500-question matched LongMemEval-S run pinned to 0.3.0rc2
-  and verify every committed retrieval, reader, and judge row. Report tested
-  package and model identities, denominators, fidelity, grounded accuracy,
-  failures, elapsed time, and resource use. Compare identical cohorts and
-  evidence allowances.
-  Retain unfavorable results and include the published-corpus timestamp
-  sensitivity. Require complete, failure-free paired inputs before reporting
-  comparative inference. [Runner #106](https://github.com/hermes-labs-ai/fidelis/pull/106) ·
+- The completed 500-question LongMemEval-S run tested 0.3.0rc2 with a Qwen3.5
+  9B reader, a GPT-OSS 20B judge, and a common evidence allowance. Fidelis
+  answered 230 correctly, with 199 citing a visible complete marked turn.
+  The corresponding counts were 234 and 198 for Mem0 raw (2.2.1), 242 and
+  210 for Hindsight raw (API slim 1.3.2), and 242 and 208 for the built-in
+  BM25 baseline. The dense baseline reached 218 and 187. Each count uses
+  500 questions per arm. The same question received no credit after an
+  incomplete judgment in all five retrieval arms. The dense baseline also
+  had one indexing failure. Search p95 was 41 ms for Fidelis, 74 ms for
+  Mem0, 10.56 s for Hindsight, 1.53 ms for BM25, and 17 ms for dense
+  search. The run withheld paired statistical inference because of these
+  failures. Compare identical cohorts and evidence allowances, check
+  timestamp sensitivity, and require complete, failure-free paired inputs
+  before reporting statistical comparisons. Preserve unfavorable results,
+  package and model identities, denominators, failures, timing, and resource
+  use.
+  [Runner #106](https://github.com/hermes-labs-ai/fidelis/pull/106) ·
   [Adapter comparisons #107](https://github.com/hermes-labs-ai/fidelis/pull/107) ·
-  [Reproduction](bench/frozen_lme/README.md)
-- Run future stable-package comparisons under a new frozen manifest, with a
-  separate paired replay for declared source identity. Check distinct source
-  IDs for equal text and verify exact evidence before interpreting any score
-  change.
+  [Reproduction](bench/frozen_lme/README.md) ·
+  [Judge replay #136](https://github.com/hermes-labs-ai/fidelis/pull/136)
+- The published 0.3.0 pilot verified 4,225 declared-source records, including
+  11 cases of identical text from distinct sources. Both stable write modes
+  answered 8 of 14 questions correctly. On a separate set of 43 selected
+  disagreements, thorough search recovered three complete marked turns that
+  fast search missed and lost five that fast found. Keep fast search as the
+  default. Qualify ranking changes on fresh, representative cases with the
+  same result and evidence budgets. Require more correct, source-supported
+  answers while preserving exact evidence, correction behavior, and
+  justified abstention. Use a new frozen manifest for a full stable-package
+  comparison and verify declared-source behavior in a separate paired replay
+  before attributing any score change to source identity.

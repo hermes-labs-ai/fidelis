@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Show IDs, recording times, correction status and coverage warnings in CLI
+  searches. A failed search with no hits exits 1, including with `--raw`,
+  which still prints the JSON response. Use `get` for full source details.
+- Explain unknown counts during startup and refresh in CLI and MCP health
+  output. The HTTP fields are unchanged.
+- Add a [Python citation example](examples/cite_decision.py) for the 0.3.0
+  service and clarify correction IDs and HTTP result limits.
+
 ## 0.3.0
 
 - Retrieve matching passages throughout a long record while preserving its
