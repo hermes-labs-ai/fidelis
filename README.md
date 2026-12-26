@@ -4,27 +4,32 @@
 
 # Fidelis Memory
 
-<img src="https://raw.githubusercontent.com/hermes-labs-ai/fidelis/main/assets/fidelis-memory-artwork.png" width="420" alt="Fidelis Memory mascot" />
+<img src="https://raw.githubusercontent.com/hermes-labs-ai/fidelis/main/assets/fidelis-memory-artwork.png" width="128" alt="Fidelis Memory mascot" />
 
-Open-source local memory for developers and their agents. Store notes on your
-machine and retrieve the original text, even when the relevant passage is deep
-inside a long record.
+Fidelis is open-source local memory that helps developers and their agents
+find the exact words behind a decision, even in a long note.
 
-[PyPI](https://pypi.org/project/fidelis-memory/) · [Connect an agent](#connect-an-agent) · [Reference](https://github.com/hermes-labs-ai/fidelis/blob/main/docs/full-reference.md) · [Upgrade and rollback](https://github.com/hermes-labs-ai/fidelis/blob/main/docs/releases/0.3.0.md#upgrade-and-rollback)
+Developed by [Hermes Labs](https://hermes-labs.ai).<br>
+Hermes Labs is an independent AI research and agentic infrastructure company building the reliability layer for autonomous systems.
+
+**Can we retry the Atlas billing migration?**<br>
+“Do not retry until the idempotency fix is verified.”
+
+[Try the demo](#try-it-with-one-note) · [PyPI](https://pypi.org/project/fidelis-memory/) · [Connect an agent](#connect-an-agent) · [Reference](https://github.com/hermes-labs-ai/fidelis/blob/main/docs/full-reference.md) · [Upgrade and rollback](https://github.com/hermes-labs-ai/fidelis/blob/main/docs/releases/0.3.0.md#upgrade-and-rollback)
 
 </div>
 
 A summary might say a billing migration rolled back. The original note explains
 why and records the decision to wait for the idempotency fix. Fidelis returns
 that wording with a record ID and the matching passage. When a decision changes,
-record a correction and use the links to recover the earlier text.
+record a correction and [check the history](#cite-a-decision-from-python).
 
 | Task | Route |
 | --- | --- |
 | Try one note in a disposable store | [Install Fidelis](#install-fidelis) · [Run the demo](#try-it-with-one-note) |
 | Add memory to an agent or application | [Start a local service](#set-up-a-persistent-installation) · [Python](#cite-a-decision-from-python) · [MCP setup](#connect-an-agent) |
 | Upgrade or recover an existing corpus | [0.3.0 upgrade](https://github.com/hermes-labs-ai/fidelis/blob/main/docs/releases/0.3.0.md#upgrade-and-rollback) · [Offline backup and restore](https://github.com/hermes-labs-ai/fidelis/blob/main/docs/full-reference.md#inspect-back-up-and-recover-a-local-corpus) |
-| Examine measured retrieval | [Benchmark examples](#evaluate-retrieval) |
+| Examine measured retrieval | [Saved 0.2.0 run](https://hermes-labs.ai/fidelis#trace) · [Benchmarks](#evaluate-retrieval) |
 
 ## Install Fidelis
 
@@ -45,15 +50,25 @@ ollama pull nomic-embed-text
 
 ## Try it with one note
 
-From the [installed environment](#install-fidelis), run the demo.
+**Why did we roll back?** From the [installed environment](#install-fidelis),
+retrieve the synthetic Atlas note.
 
 ```bash
 fidelis demo
 ```
 
-The demo starts a temporary loopback service, stores a synthetic note, verifies
-the exact recalled text and record ID, and removes its temporary state on exit.
-Use `--ollama-url` if your local Ollama endpoint uses a custom port.
+> Atlas billing migration:<br>
+> Duplicate charges appeared in staging. Rolled back.<br>
+> **Do not retry until the idempotency fix is verified.**
+
+With `uvx`, you can skip creating a virtual environment. You still need
+[Python 3.10+ and local Ollama](#install-fidelis) running with `nomic-embed-text`
+on macOS or Ubuntu. Run this command instead.<br>
+`uvx fidelis-memory==0.3.0 demo`
+
+The demo starts a temporary loopback service, stores one note, verifies
+the exact recalled text and record ID, then removes the temporary store.
+Use `--ollama-url` for a custom local Ollama port.
 
 ## Set up a persistent installation
 
