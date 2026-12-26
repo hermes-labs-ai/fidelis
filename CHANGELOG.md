@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Document [Pi prompt-time recall](docs/full-reference.md#pi-prompt-time-recall)
+  for Fidelis 0.3.0 and explain which prompts and notes can appear in logs,
+  saved sessions and model requests.
 - Show the exact Atlas retry condition and a one-command trial with `uvx`
   in the [disposable demo](README.md#try-it-with-one-note).
 - Show IDs, recording times, correction status and coverage warnings in CLI

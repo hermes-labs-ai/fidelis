@@ -654,3 +654,29 @@ gemini extensions install https://github.com/hermes-labs-ai/fidelis --ref=v0.3.0
 ```
 
 Both `gemini-extension.json` and `server.json` pin the 0.3.0 PyPI package.
+
+## Pi prompt-time recall
+
+Start the [Fidelis 0.3.0 local service](../README.md#set-up-a-persistent-installation).
+For an existing store, follow the
+[upgrade and rollback guide](releases/0.3.0.md#upgrade-and-rollback) first.
+Then install the tagged extension and restart Pi.
+
+```sh
+pi install git:github.com/hermes-labs-ai/fidelis@v0.3.0
+pi list
+```
+
+The extension sends each prompt of at least three non-whitespace characters
+to the local Fidelis service to find up to three matching passages. A hosted
+model provider can receive those passages and record IDs. While loaded, the
+extension filters earlier recall messages out of later model requests. It uses
+read-only recall and lets the turn continue when the service is unavailable.
+
+Fidelis writes the prompt's first 50 characters to its service log after a
+completed recall. A saved Pi session can retain displayed passages and IDs.
+Resuming that session without the extension can include those saved passages
+in later model requests. Use `pi --no-session` for an ephemeral run.
+
+For a custom port, set `FIDELIS_PORT` to the matching numeric service port in
+the shell that starts Pi.
