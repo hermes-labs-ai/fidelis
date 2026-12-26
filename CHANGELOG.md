@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Document [Pi prompt-time recall](docs/full-reference.md#pi-prompt-time-recall)
+  for Fidelis 0.3.0 and explain which prompts and notes can appear in logs,
+  saved sessions and model requests.
+- Show the exact Atlas retry condition and a one-command trial with `uvx`
+  in the [disposable demo](README.md#try-it-with-one-note).
 - Show IDs, recording times, correction status and coverage warnings in CLI
   searches. A failed search with no hits exits 1, including with `--raw`,
   which still prints the JSON response. Use `get` for full source details.
@@ -9,6 +14,8 @@
   output. The HTTP fields are unchanged.
 - Add a [Python citation example](examples/cite_decision.py) for the 0.3.0
   service and clarify correction IDs and HTTP result limits.
+- When the MCP bridge cannot reach the Fidelis service, show how to check
+  the port and Ollama model and start the service in the foreground.
 
 ## 0.3.0
 
