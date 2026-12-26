@@ -137,7 +137,7 @@ For Gemini CLI, put `uvx` on PATH and install the extension once.
 gemini extensions install https://github.com/hermes-labs-ai/fidelis --ref v0.3.0
 ```
 
-For Pi, the [prompt-time recall extension](docs/full-reference.md#pi-prompt-time-recall)
+For Pi, the [prompt-time recall extension](https://github.com/hermes-labs-ai/fidelis/blob/main/docs/full-reference.md#pi-prompt-time-recall)
 fetches matching notes from your local service before the model responds.
 
 For a client with manual stdio configuration, the PyPI distribution is also
