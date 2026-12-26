@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show the exact Atlas retry condition and a one-command trial with `uvx`
+  in the [disposable demo](README.md#try-it-with-one-note).
 - Show IDs, recording times, correction status and coverage warnings in CLI
   searches. A failed search with no hits exits 1, including with `--raw`,
   which still prints the JSON response. Use `get` for full source details.
