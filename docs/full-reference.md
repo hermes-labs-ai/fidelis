@@ -454,6 +454,18 @@ dead sources themselves are never automatically retried.
 
 ## MCP contracts
 
+Use a client that can launch a local stdio process. The registry command
+`uvx fidelis-memory==0.3.0 mcp serve` starts the bridge. It can list all
+six tools while the [Fidelis service](../README.md#set-up-a-persistent-installation)
+is stopped. For `fidelis-server unreachable`, check that the service is
+running and that its port matches the client's `FIDELIS_PORT` (default
+`19420`). Run `fidelis doctor` in the service environment to check the port
+and Ollama embedding model. Test recall with a known, non-sensitive note.
+
+**ChatGPT** [connects to remote MCP servers](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt).
+The stdio command cannot be pasted into a server URL field. Keep the
+Fidelis HTTP service local. Its API does not provide a remote MCP endpoint.
+
 For Claude Code with the published 0.3.0 package, use the
 [native registration in the setup guide](../README.md#connect-an-agent).
 Check its user-scope entry in Claude Code and verify tool discovery after restart.
