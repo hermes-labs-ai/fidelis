@@ -9,6 +9,8 @@
   output. The HTTP fields are unchanged.
 - Add a [Python citation example](examples/cite_decision.py) for the 0.3.0
   service and clarify correction IDs and HTTP result limits.
+- When the MCP bridge cannot reach the Fidelis service, show how to check
+  the port and Ollama model and start the service in the foreground.
 
 ## 0.3.0
 
