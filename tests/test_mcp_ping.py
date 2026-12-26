@@ -109,6 +109,33 @@ def test_ping_answers_without_a_running_fidelis_server():
     assert "unreachable" in responses[2]["result"]["content"][0]["text"]
 
 
+def test_connected_bridge_explains_missing_service_for_health_and_recall():
+    responses = _converse([
+        INITIALIZE,
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        {
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": {"name": "fidelis_health", "arguments": {}},
+        },
+        {
+            "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+            "params": {"name": "fidelis_recall", "arguments": {"query": "sample query"}},
+        },
+        {"jsonrpc": "2.0", "id": 5, "method": "ping"},
+    ])
+    assert len(responses[1]["result"]["tools"]) == 6
+    for response in responses[2:4]:
+        result = response["result"]
+        assert result["isError"] is True
+        text = result["content"][0]["text"]
+        assert "fidelis-server unreachable at http://127.0.0.1:0" in text
+        assert "fidelis doctor" in text
+        assert "foreground" in text
+        assert "Ollama" in text
+        assert "sample query" not in text
+    assert responses[4] == {"jsonrpc": "2.0", "id": 5, "result": {}}
+
+
 def test_repeated_pings_are_each_answered_and_keep_the_session_alive():
     requests = [INITIALIZE]
     requests += [{"jsonrpc": "2.0", "id": i, "method": "ping"} for i in range(2, 6)]

@@ -159,6 +159,18 @@ def _log_call(
         _LOG_STATE["dropped"] += 1
 
 
+def _unreachable(error: urllib.error.URLError) -> dict[str, str]:
+    return {
+        "error": (
+            f"fidelis-server unreachable at {_server_url()}: {error}\n"
+            "The MCP bridge needs a separate Fidelis service. In the Fidelis environment, "
+            "run `fidelis doctor` to check the port and Ollama embedding model. "
+            "If the service is stopped, `fidelis-server` starts it in the foreground. "
+            "Setup: https://github.com/hermes-labs-ai/fidelis#install-fidelis"
+        )
+    }
+
+
 def _http_post(path: str, payload: dict, timeout: float = 30.0) -> dict:
     data = json.dumps(payload).encode()
     req = urllib.request.Request(
@@ -195,7 +207,7 @@ def _http_post(path: str, payload: dict, timeout: float = 30.0) -> dict:
             "error": f"fidelis-server timed out after {timeout}s calling {path}"
         }
     except urllib.error.URLError as e:
-        return {"error": f"fidelis-server unreachable at {_server_url()}: {e}"}
+        return _unreachable(e)
 
 
 def _http_get(path: str, timeout: float = 5.0) -> dict:
@@ -223,7 +235,7 @@ def _http_get(path: str, timeout: float = 5.0) -> dict:
             "error": f"fidelis-server timed out after {timeout}s calling {path}"
         }
     except urllib.error.URLError as e:
-        return {"error": f"fidelis-server unreachable at {_server_url()}: {e}"}
+        return _unreachable(e)
 
 
 # PACKET F3 -- MCP surface v2 (real-user panel synthesis + research/memory-
