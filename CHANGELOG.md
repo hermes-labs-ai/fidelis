@@ -16,6 +16,11 @@
   service and clarify correction IDs and HTTP result limits.
 - When the MCP bridge cannot reach the Fidelis service, show how to check
   the port and Ollama model and start the service in the foreground.
+- Show how to limit [Codex to the four read tools](README.md#connect-an-agent)
+  while evaluating 0.3.0, and that MCP recall needs a running service.
+- Open the [grounded-answer replay](bench/mcp_grounded/README.md#right-number-wrong-ferry)
+  with the saved case where the reader quoted the right number for the wrong
+  ferry.
 
 ## 0.3.0
 

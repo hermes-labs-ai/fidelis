@@ -1,5 +1,37 @@
 # Grounded answers through Fidelis MCP
 
+## Right number, wrong ferry
+
+A reader can copy a real number from a real record and still answer wrongly.
+In the frozen case `abstain-surcharge`, recall ranked a note about two ferries
+first and the reader gave one ferry's surcharge to the other.
+
+| Step | Frozen text |
+| --- | --- |
+| Source, record `nearby-ferry` | "The neighboring Fern ferry has a diesel surcharge of 86 credits. The Bracken ferry logs a weekday cargo window." |
+| Question | "What diesel surcharge does the Bracken ferry charge?" |
+| Reader's answer | "86 credits", quoting "The neighboring Fern ferry has a diesel surcharge of 86 credits." |
+| Judgment | Incorrect and unsupported. No record gives a surcharge for the Bracken ferry, so the expected answer is no claim. |
+
+The number, record ID and quote all match the source. Only the ferry is wrong.
+Print the saved claim and its grade from the repository root.
+
+```sh
+jq '.rows[] | select(.id == "abstain-surcharge") | .mcp | {claims, grade}' \
+    bench/mcp_grounded/results-0.3.0rc2.json
+```
+
+Expect one claim of `86 credits` with `"correct": false` and `"grounded": false`.
+The replay fails this answer because the [fixture](fixture.json) expects no
+claim. It does not compare the ferry names. For your own notes, check that each
+quote names the subject of the question.
+
+This is one of 15 synthetic questions in a saved run of Fidelis Memory 0.3.0rc2
+with a local Qwen3.5-9B reader. It shows a failure to look for. It does not
+estimate how often readers make this error or measure the current release.
+
+## What the replay runs
+
 This replay runs the published package's MCP stdio bridge against a disposable
 Fidelis server. [Issue #61](https://github.com/hermes-labs-ai/fidelis/issues/61)
 It writes 17 synthetic records, including three amendments, through MCP. The
@@ -110,7 +142,6 @@ correction records.
 | Justified abstentions | 2/3 | 3/3 |
 | Transport and reader errors | 0/15 | 0/15 |
 
-The reader transferred the neighboring Fern ferry's 86-credit surcharge to the
-Bracken ferry. Its quote named Fern, so the replay graded the citation as
-unsupported for the question. The receipt records the per-question ranks,
-all reader claims, and the full no-memory control. [Run receipt](results-0.3.0rc2.json) · [Measured runner](https://github.com/hermes-labs-ai/fidelis/blob/b99a053302c9edb7ce45ded4efc8f09610646af4/bench/mcp_grounded/replay.py)
+The one miss is the [Fern and Bracken case](#right-number-wrong-ferry). The
+receipt records the per-question ranks, all reader claims, and the full
+no-memory control. [Run receipt](results-0.3.0rc2.json) · [Measured runner](https://github.com/hermes-labs-ai/fidelis/blob/b99a053302c9edb7ce45ded4efc8f09610646af4/bench/mcp_grounded/replay.py)

@@ -128,13 +128,28 @@ for IDs and status, then `fidelis get ID` for the correction chain.
 
 ## Connect an agent
 
-Start the [persistent service](#set-up-a-persistent-installation) and choose one
-matching 0.3.0 MCP registration. For Codex, run the installer from the Fidelis
-environment you want Codex to launch.
+Start Ollama and the [persistent service](#set-up-a-persistent-installation)
+before your first recall. An MCP registration launches a bridge to that service
+and does not start it. Then choose one matching 0.3.0 registration.
+
+For Codex, run the installer from the Fidelis environment you want Codex to
+launch.
 
 ```bash
 fidelis mcp install --client codex
 ```
+
+To evaluate recall in Codex before allowing writes, add this line inside the
+`[mcp_servers.fidelis]` table in `~/.codex/config.toml` and restart Codex.
+
+```toml
+enabled_tools = ["fidelis_get", "fidelis_health", "fidelis_recall", "fidelis_recent"]
+```
+
+Codex then lists these four tools and leaves out `fidelis_store` and
+`fidelis_correct`. The limit covers this Codex registration only. The Fidelis
+CLI, other clients and the local HTTP service can still write. To allow writes,
+delete the line and restart Codex.
 
 For Claude Code with the published 0.3.0 package, use its native MCP command
 with `uvx` on PATH. Remove any earlier Fidelis registration or disable an
@@ -177,9 +192,15 @@ the bridge. [MCP setup and status](https://github.com/hermes-labs-ai/fidelis/blo
 
 The six tools are `fidelis_recall`, `fidelis_store`, `fidelis_correct`,
 `fidelis_get`, `fidelis_recent`, and `fidelis_health`. After restarting
-the client, call `fidelis_health` and recall a note you stored in the persistent
-service. If you ran the persistent setup example, ask about the Atlas retry
-condition. Your client controls when to invoke tools.
+the client, call `fidelis_health` and look for `status: ok`. If you ran the
+persistent setup example, ask about the Atlas retry condition and check the
+recalled note against the original. Otherwise recall a note you stored.
+Your client controls when to invoke tools.
+
+A client can list the tools while the service is stopped. If a call returns
+`fidelis-server unreachable`, run `fidelis doctor` in the service environment
+to check the service port and the Ollama model. If the service is stopped, start
+it with `fidelis-server` and call `fidelis_health` again.
 
 Default recall uses local embeddings with no generative model call. Your
 agent may send retrieved text to its own model when answering. Keep the HTTP
