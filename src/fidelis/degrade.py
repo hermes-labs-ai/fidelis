@@ -547,7 +547,8 @@ def safe_add(
                 payload = {"data": text, "user_id": user_id}
             payload.update(temporal_fields)
             store = memory.vector_store
-            check = audit is None and proofs
+            # A partial initial lookup still follows the existing outage path.
+            check = audit is None and not pending_supersedes_check and bool(proofs)
             with _live_admission() if check else nullcontext():
                 if check:
                     _confirm(store, proofs)

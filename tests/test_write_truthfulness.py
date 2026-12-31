@@ -543,20 +543,31 @@ def test_live_correction_rechecks_all_targets(live_memory, explicit, change):
 
 
 @pytest.mark.parametrize("explicit", [True, False])
-def test_live_correction_keeps_initial_store_outage_path(live_memory, explicit):
+@pytest.mark.parametrize("targets", [["A"], ["A", "B"], ["B", "A"]])
+def test_live_correction_keeps_initial_store_outage_path(live_memory, explicit, targets):
+    store = live_memory.vector_store
+    store.rows["B"] = {"user_id": USER, "data": "Earlier target"}
+    get = store.get
+    connected = True
+
     def offline(*args, **kwargs):
         raise ConnectionError("storage unavailable")
 
-    store = live_memory.vector_store
-    store.get = store.insert = offline
+    def read(key):
+        nonlocal connected
+        if key == "A":
+            connected = False
+        return get(key) if connected else offline()
+
+    store.get, store.insert = read, offline
     result = safe_add(live_memory, "Correction", USER, kind="store", record_id="fix" if explicit else None,
-                      metadata={"supersedes": ["A"]})
-    assert result["status"] == "queued" and not store.rows
+                      metadata={"supersedes": targets})
+    assert result["status"] == "queued" and list(store.rows) == ["B"]
     path, = degrade._queue_dir().glob("*.json")
     record = json.loads(path.read_text())
     assert record["id"] == result["id"]
     assert (record["id"] == "fix") == explicit
-    assert record["metadata"]["_pending_supersedes_check"] == ["A"]
+    assert record["metadata"]["_pending_supersedes_check"] == targets
 
 
 def test_live_correction_returns_503_on_lost_readback(harness, monkeypatch):
