@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import threading
 import time
 from unittest.mock import MagicMock, Mock, patch
 
@@ -196,6 +197,41 @@ def test_old_service_keeps_degraded_pressure():
     assert _pressure({"status": "degraded", "queued": 2}) == (True, 2)
     assert _pressure({"status": "ok", "queued": 2}) == (False, 2)
     assert _pressure({"status": "ok", "queued": 2, "probe_refreshing": True}) == (True, 2)
+
+
+def test_probe_can_finish_during_a_slow_inventory(queue, monkeypatch):
+    """A 150 ms scan and the 100 ms poll delay can outlast a 200 ms cache."""
+    (queue / "dead" / "retained.json").write_text("{}")
+    monkeypatch.setenv("FIDELIS_HEALTH_CACHE_TTL_SECS", "0.2")
+    memory = _store()
+    handler = _handler(memory)
+    pending = []
+    start = threading.Thread.start
+    now = time.time()
+
+    def schedule(thread):
+        if thread.name == "fidelis-health-refresh":
+            pending.append(thread.run)
+        else:
+            start(thread)
+
+    def scan():
+        nonlocal now
+        # Finish the worker during the scan without sleeping on a real clock.
+        now += 0.01
+        if pending:
+            pending.pop()()
+        now += 0.14
+        return 0
+
+    monkeypatch.setattr(time, "time", lambda: now)
+    monkeypatch.setattr(threading.Thread, "start", schedule)
+    monkeypatch.setattr(server, "queued_count", scan)
+    health = _invoke_get(handler, "/health")
+    assert not health["probe_refreshing"] and health["count"] == 5
+    assert 0.13 < health["probe_age_s"] < 0.15
+    assert health["queue_only"] and not _pressure(health)[0]
+    assert memory.vector_store.collection.count.call_count == 1
 
 
 def test_watcher_observes_completed_short_probe(monkeypatch):

@@ -1158,8 +1158,8 @@ def make_handler(memory: object, cfg: dict) -> type:
         """Begin deep readiness off-path without delaying the real handler."""
         _start_health_refresh()
 
-    def _runtime_health() -> tuple[str, int, bool, str, float | None, bool]:
-        """Return cached readiness immediately and refresh stale data off-path."""
+    def _refresh_stale_health() -> None:
+        """Begin a stale readiness check before scanning the queue."""
         import time as _ht
         now = _ht.time()
         with _health_lock:
@@ -1167,7 +1167,11 @@ def make_handler(memory: object, cfg: dict) -> type:
             stale = now - ts >= _HEALTH_CACHE_TTL_SECS
         if stale:
             _start_health_refresh()
+
+    def _cached_health() -> tuple[str, int, bool, str, float | None, bool]:
+        """Include probes completed during this request without starting another."""
         with _health_lock:
+            now = time.time()
             current_ts = float(_health_cache["ts"])
             refreshing = bool(_health_cache["refreshing"])
             cached_status = str(_health_cache["status"])
@@ -1259,18 +1263,21 @@ def make_handler(memory: object, cfg: dict) -> type:
 
     def _readiness() -> dict:
         """Share readiness between health and capabilities without booting a cold store."""
+        holder = isinstance(memory, MemoryHolder)
+        loaded = not holder or memory.ready
+        if loaded:
+            _refresh_stale_health()
         state = _health_inventory()
         problems = []
-        holder = isinstance(memory, MemoryHolder)
         if holder:
-            state.update(store_loaded=memory.ready, write_available=memory.write_available)
-        if holder and not state["store_loaded"]:
+            state.update(store_loaded=loaded, write_available=loaded and memory.write_available)
+        if not loaded:
             state.update(status="ok", read_ready=False, count=-1)
             if memory.last_error is not None:
                 state["search_error"] = "The store could not be opened. Check the server's log."
                 problems.append(state["search_error"])
         else:
-            status, count, search_ok, error, age, refreshing = _runtime_health()
+            status, count, search_ok, error, age, refreshing = _cached_health()
             state.update(status=status, count=count, probe_age_s=age, probe_refreshing=refreshing)
             if holder:
                 state["read_ready"] = count >= 0 and search_ok
