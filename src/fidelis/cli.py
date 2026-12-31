@@ -453,15 +453,19 @@ def cmd_add(args):
 
 
 def cmd_health(args):
-    from fidelis.diagnostics import format_health_count
+    from fidelis.diagnostics import format_health_count, health_problems, settled_health
 
-    result = _get("/health")
+    result = settled_health(lambda: _get("/health"))
     status = result.get("status", "unknown")
     count = format_health_count(result)
     version = result.get("version", "?")
     calibrated = "yes" if result.get("calibrated") else "no"
     has_snapshot = "yes" if result.get("snapshot") else "no"
     print(f"status: {status}  |  memories: {count}  |  version: {version}  |  calibrated: {calibrated}  |  snapshot: {has_snapshot}")
+    for problem in health_problems(result):
+        print(f"problem: {problem}")
+    if status != "ok" or result.get("probe_refreshing") is True:
+        raise SystemExit(1)
 
 
 def cmd_doctor(args):

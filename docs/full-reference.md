@@ -462,6 +462,16 @@ running and that its port matches the client's `FIDELIS_PORT` (default
 `19420`). Run `fidelis doctor` in the service environment to check the port
 and Ollama embedding model. Test recall with a known, non-sensitive note.
 
+**Unreleased client behavior.** If a service check is in progress,
+`fidelis health` and `fidelis doctor` poll for up to ten seconds plus
+any request already in flight. Both exit 1 if the check stays unfinished
+or the service reports degraded health. A listening service can still
+load its store on first use. The memory count is unknown until then.
+
+The MCP tool `fidelis_health` reads one health snapshot without polling,
+then requests statistics. It keeps queue counts from the snapshot, uses
+statistics for missing fields and shows unavailable counts as unknown.
+
 **ChatGPT** [connects to remote MCP servers](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt).
 The stdio command cannot be pasted into a server URL field. Keep the
 Fidelis HTTP service local. Its API does not provide a remote MCP endpoint.

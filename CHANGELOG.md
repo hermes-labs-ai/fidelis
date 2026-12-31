@@ -23,6 +23,8 @@
   ferry.
 - Test queued writes across a server restart with a local embedding service
   and a separate temporary store.
+- Make `health` and `doctor` exit 1 when a service check stays degraded or
+  unfinished. Show the reported reasons in CLI and MCP health output.
 
 ## 0.3.0
 
