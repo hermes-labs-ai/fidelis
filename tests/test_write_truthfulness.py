@@ -476,3 +476,123 @@ def test_store_id_argument_honoured_with_relation_envelopes_is_not_flagged(harne
 def test_store_without_id_argument_never_flagged(harness):
     body = harness.store_ok(TEXT_A)
     assert "id_ignored" not in body
+
+
+@pytest.fixture(params=["plain", "managed"])
+def live_memory(request, tmp_path, monkeypatch):
+    from fidelis import budget
+    from tests.test_store_budget import Embedder, Store
+
+    queue = tmp_path / "queue"
+    monkeypatch.setenv("FIDELIS_QUEUE_DIR", str(queue))
+    monkeypatch.setenv("COGITO_TEMPORAL_V1", "1")
+    monkeypatch.setenv(FEATURE_ENV, "1")
+    monkeypatch.setattr(degrade, "_temporal_index", None)
+    memory = SimpleNamespace(embedding_model=Embedder(), vector_store=Store())
+    if request.param == "managed":
+        budget.configure(memory, {"store_path": str(tmp_path / "store"), "max_records": 10}, queue)
+    return memory
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+@pytest.mark.parametrize("change", [
+    "replace", "delete", "foreign", "provenance", "unreadable", "unchanged", "other-field", "opaque",
+])
+def test_live_correction_rechecks_all_targets(live_memory, explicit, change):
+    memory = live_memory
+    store = memory.vector_store
+    for key in ("A", "B"):
+        store.rows[key] = {"user_id": USER, "data": "Original " + key, "source": True}
+
+    if change == "opaque":
+        store.rows["A"]["source"] = object()
+
+    def embed(*args, **kwargs):
+        if change == "replace":
+            store.rows["A"]["data"] = "Replacement"
+        elif change == "delete":
+            del store.rows["B"]
+        elif change == "foreign":
+            store.rows["B"]["user_id"] = "another user"
+        elif change == "provenance":
+            store.rows["A"]["source"] = 1
+        elif change == "unreadable":
+            get = store.get
+
+            def fail_second(key):
+                if key == "B":
+                    raise TimeoutError
+                return get(key)
+
+            store.get = fail_second
+        elif change == "other-field":
+            store.rows["A"]["recorded_at"] = "2026-02-01T00:00:00Z"
+        return [1.0, 0.0, 0.0]
+
+    memory.embedding_model.embed = embed
+    result = safe_add(memory, "Correction", USER, kind="store", record_id="fix" if explicit else None,
+                      metadata={"supersedes": ["A", "B"]})
+    if change in {"unchanged", "other-field"}:
+        assert result["status"] == "stored" and result["supersedes"] == ["A", "B"]
+        assert store.rows[result["id"]]["data"] == "Correction"
+        assert (result["id"] == "fix") == explicit
+    else:
+        assert result["status"] == "rejected" and result["reason"] == "budget_unavailable"
+        assert set(store.rows) <= {"A", "B"}
+    assert not list(degrade._queue_dir().glob("*.json"))
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+def test_live_correction_keeps_initial_store_outage_path(live_memory, explicit):
+    def offline(*args, **kwargs):
+        raise ConnectionError("storage unavailable")
+
+    store = live_memory.vector_store
+    store.get = store.insert = offline
+    result = safe_add(live_memory, "Correction", USER, kind="store", record_id="fix" if explicit else None,
+                      metadata={"supersedes": ["A"]})
+    assert result["status"] == "queued" and not store.rows
+    path, = degrade._queue_dir().glob("*.json")
+    record = json.loads(path.read_text())
+    assert record["id"] == result["id"]
+    assert (record["id"] == "fix") == explicit
+    assert record["metadata"]["_pending_supersedes_check"] == ["A"]
+
+
+def test_live_correction_returns_503_on_lost_readback(harness, monkeypatch):
+    target = harness.store_ok(TEXT_A)["id"]
+    store = harness.memory.vector_store
+    get = store.get
+    checked = False
+
+    def read_once(key):
+        nonlocal checked
+        if key == target:
+            if checked:
+                raise TimeoutError("unavailable")
+            checked = True
+        return get(key)
+
+    monkeypatch.setattr(store, "get", read_once)
+    status, body = harness.store(TEXT_B, supersedes=[target])
+    assert status == 503 and body["reason"] == "budget_unavailable"
+    assert harness.count() == 1 and not harness.queue_files()
+
+
+def test_live_correction_lock_failure_is_not_an_outage_retry(tmp_path, monkeypatch):
+    from tests.test_store_budget import Embedder, Store
+
+    monkeypatch.setenv("COGITO_TEMPORAL_V1", "1")
+    monkeypatch.setenv("FIDELIS_QUEUE_DIR", str(tmp_path / "queue"))
+    monkeypatch.setattr(degrade, "_temporal_index", None)
+    memory = SimpleNamespace(embedding_model=Embedder(), vector_store=Store())
+    memory.vector_store.rows["A"] = {"data": TEXT_A, "user_id": USER}
+
+    def denied(*args, **kwargs):
+        raise PermissionError
+
+    monkeypatch.setattr(degrade, "FileLock", denied, raising=False)
+    result = safe_add(memory, TEXT_B, USER, kind="store", metadata={"supersedes": ["A"]})
+    assert result["status"] == "rejected" and result["reason"] == "budget_unavailable"
+    assert list(memory.vector_store.rows) == ["A"]
+    assert not list(degrade._queue_dir().glob("*.json"))

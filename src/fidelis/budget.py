@@ -348,7 +348,11 @@ class StoreBudget:
             write(rec)
             return rec["id"]
 
-    def pending_normal(self, text: str, user_id: str, metadata, record_id: str | None = None, *, store=None) -> str | None:
+    def pending_normal(self, text: str, user_id: str, metadata, record_id: str | None = None, *,
+                       store=None, proofs=None) -> str | None:
+        from fidelis.degrade import _confirm
+
+        _confirm(store, proofs or {})
         metadata = dict(metadata or {})
         sources = self.sources()
         semantic = _source_semantics({"text": text, "user_id": user_id, "kind": "store", "metadata": metadata})
