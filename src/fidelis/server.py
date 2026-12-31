@@ -1272,9 +1272,14 @@ def make_handler(memory: object, cfg: dict) -> type:
             except OSError:
                 return pending, None, None
             try:
-                return pending, stamp(child), dead_count(child)
-            except OSError:
-                return pending, None, None
+                # A move can change only the dead directory, even when links
+                # make its count unknown both before and after the move.
+                retired = stamp(child)
+                try:
+                    count = dead_count(child)
+                except OSError:
+                    count = None
+                return pending, retired, count
             finally:
                 os.close(child)
 

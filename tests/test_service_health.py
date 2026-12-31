@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
-from fidelis import server, watch_cmd
+from fidelis import degrade, server, watch_cmd
 from tests.loopback_service import isolated_service, tool_text
 from tests.test_liveness_endpoint import _handler, _invoke_get
 
@@ -350,6 +350,39 @@ def test_move_during_inventory_is_counted_once(queue, monkeypatch):
     monkeypatch.setattr(server, "queued_count", count_then_retire)
     health = _settled(_handler(_store()))
     assert (health["queued"], health["dead_letter"]) == (0, 1)
+
+
+@pytest.mark.parametrize("endpoint", ["/health", "/stats"])
+def test_moves_in_dead_recheck_an_uncertain_inventory(queue, monkeypatch, endpoint):
+    dead = queue / "dead"
+    first, second = queue / "a.json", queue / "b.json"
+    first.write_text("{}")
+    second.write_text("{}")
+    (dead / second.name).hardlink_to(second)
+    initial = queue.stat()
+    listdir = os.listdir
+    inventory = degrade._inventory_sources
+    moved = False
+
+    def switch(fd):
+        nonlocal moved
+        for name in inventory(fd):
+            yield name
+            if not moved and os.path.samestat(initial, os.fstat(fd)):
+                assert name == first.name
+                # Retire the first note and restore the second. There are
+                # never two independent pending names during this scan.
+                (dead / first.name).hardlink_to(first)
+                (dead / second.name).unlink()
+                os.utime(dead, (1, 1))
+                assert initial.st_mtime_ns == queue.stat().st_mtime_ns
+                moved = True
+
+    monkeypatch.setattr(os, "listdir", lambda path=".": sorted(listdir(path)))
+    monkeypatch.setattr(degrade, "_inventory_sources", switch)
+    monkeypatch.setattr(server, "store_stats", lambda *args: {"current": 5})
+    result = _invoke_get(_handler(_store()), endpoint)
+    assert moved and (result["queued"], result["dead_letter"]) == (None, None)
 
 
 def test_continuous_change_returns_unknown_counts(queue, monkeypatch):
