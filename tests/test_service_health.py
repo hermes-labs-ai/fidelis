@@ -104,6 +104,37 @@ def test_inaccessible_record_blocks_writes(queue, folder, field, kind):
     assert _pressure(health)[0] and not health["queue_only"]
 
 
+def test_inaccessible_queue_parent(queue):
+    (queue / "pending.json").write_text("{}")
+    (queue / "dead" / "retired.json").write_text("{}")
+    parent = queue.parent
+    mode = parent.stat().st_mode
+    parent.chmod(0o400)
+    try:
+        if os.access(parent, os.X_OK):
+            pytest.skip("process can still search the parent")
+        health = _settled(_handler(_store()))
+        assert health["queued"] is None and health["dead_letter"] is None
+        assert _pressure(health) == (True, -1)
+    finally:
+        parent.chmod(mode)
+
+
+def test_inaccessible_metadata_cannot_look_like_an_empty_queue(queue, monkeypatch):
+    folder_type = type(queue)
+    real = folder_type.stat
+
+    def denied(folder, **kwargs):
+        if folder == queue:
+            raise PermissionError("simulated metadata failure")
+        return real(folder, **kwargs)
+
+    monkeypatch.setattr(folder_type, "stat", denied)
+    health = _settled(_handler(_store()))
+    assert health["queued"] is None and health["status"] == "degraded"
+    assert _pressure(health) == (True, -1)
+
+
 def test_unfinished_retirement_does_not_report_conflicting_states(queue):
     source = queue / "source.json"
     source.write_text(json.dumps({"id": "accepted", "text": NOTE, "user_id": "agent"}))

@@ -55,7 +55,7 @@ import os
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from stat import S_ISREG
+from stat import S_ISLNK, S_ISREG
 
 from fidelis import __version__
 from fidelis.browse import get_record, recent_records, store_stats
@@ -1222,39 +1222,54 @@ def make_handler(memory: object, cfg: dict) -> type:
         root = _queue_dir()
         dead = root / "dead"
 
-        def modified(folder):
-            try:
-                return folder.stat().st_mtime_ns
-            except OSError:
-                return None
+        unavailable = object()
 
-        def count(folder, read):
-            # A folder may be listable but not searchable. In that case
-            # Path.is_file() can silently return False for every item.
+        def modified(folder):
+            # Path.exists() and Path.is_file() can suppress permission errors.
+            # Only a missing directory can represent an empty inventory.
             try:
-                if folder.is_symlink() and (folder == dead or not folder.exists()):
+                info = folder.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                return None
+            except OSError:
+                return unavailable
+            if S_ISLNK(info.st_mode):
+                if folder == dead:
+                    return unavailable
+                try:
+                    info = folder.stat()
+                except OSError:
+                    return unavailable
+            return info.st_mtime_ns
+
+        def count(folder, read, stamp):
+            if stamp is unavailable:
+                return None
+            try:
+                if stamp is None:
+                    return read()
+                if not os.access(folder, os.R_OK | os.X_OK):
                     return None
-                if folder.exists():
-                    if not os.access(folder, os.R_OK | os.X_OK):
+                for path in folder.iterdir():
+                    if path.suffix != ".json":
+                        continue
+                    info = path.lstat()
+                    # A linked file may still be moving between folders.
+                    # Do not report it as both pending and retired.
+                    if not S_ISREG(info.st_mode) or info.st_nlink != 1 or not os.access(path, os.R_OK):
                         return None
-                    for path in folder.iterdir():
-                        if path.suffix != ".json":
-                            continue
-                        info = path.lstat()
-                        # A linked file may still be moving between folders.
-                        # Do not report it as both pending and retired.
-                        if not S_ISREG(info.st_mode) or info.st_nlink != 1 or not os.access(path, os.R_OK):
-                            return None
                 return read()
             except OSError:
                 return None
 
         def stamp():
-            return modified(root), modified(dead), count(dead, dead_count)
+            pending_stamp = modified(root)
+            dead_stamp = modified(dead)
+            return pending_stamp, dead_stamp, count(dead, dead_count, dead_stamp)
 
         before = stamp()
         for _ in range(3):
-            queued = count(root, queued_count)
+            queued = count(root, queued_count, before[0])
             after = stamp()
             if before == after:
                 return {"queued": queued, "dead_letter": after[2]}
