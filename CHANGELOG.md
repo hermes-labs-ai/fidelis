@@ -21,6 +21,8 @@
 - Open the [grounded-answer replay](bench/mcp_grounded/README.md#right-number-wrong-ferry)
   with the saved case where the reader quoted the right number for the wrong
   ferry.
+- Test queued writes across a server restart with a local embedding service
+  and a separate temporary store.
 
 ## 0.3.0
 
