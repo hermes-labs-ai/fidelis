@@ -215,12 +215,11 @@ def _check_server(base_url: str, config_port: int) -> str:
     if health.get("probe_refreshing") is True:
         raise SetupError(f"Fidelis {version} is still checking its store on port {port}. Run doctor again shortly.")
     problems = health_problems(health)
-    if problems:
+    if problems or status == "degraded":
+        # Older services expose search error codes without recovery advice.
+        if not problems or not isinstance(health.get("problems"), list):
+            problems.append("Check Ollama and the server's log.")
         raise SetupError(f"The Fidelis service on port {port} is degraded. " + " ".join(problems))
-    if status == "degraded":
-        raise SetupError(
-            f"The Fidelis service on port {port} is degraded. Check Ollama and the server's log."
-        )
     if health.get("store_loaded") is False:
         return f"Fidelis {version} is listening on port {port}. The first memory request loads its store."
     if count < 0:

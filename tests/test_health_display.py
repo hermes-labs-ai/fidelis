@@ -139,9 +139,18 @@ def test_failed_service_probe_reaches_both_clients(tmp_path, monkeypatch, capsys
         cli.cmd_health(None)
     assert stopped.value.code == 1
     assert "status: degraded" in capsys.readouterr().out
-    with pytest.raises(diagnostics.SetupError, match="degraded"):
+    with pytest.raises(diagnostics.SetupError, match="degraded") as failed:
         diagnostics._check_server(URL, 29471)
+    assert "server's log" in str(failed.value)
     assert memory.vector_store.search.called
+
+
+def test_doctor_keeps_legacy_search_advice(monkeypatch):
+    health = dict(BASE, status="degraded", search_error="search_failing")
+    monkeypatch.setattr(diagnostics, "local_json", lambda url: health)
+    with pytest.raises(diagnostics.SetupError, match="search_failing") as failed:
+        diagnostics._check_server(URL, 29471)
+    assert "Check Ollama and the server's log." in str(failed.value)
 
 
 @pytest.mark.parametrize("stats", [
