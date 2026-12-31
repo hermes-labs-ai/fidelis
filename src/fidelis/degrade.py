@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
 import time
 import uuid
@@ -34,6 +35,7 @@ from fidelis.budget import (
     publish_exclusive,
     rejection,
 )
+from fidelis.diagnostics import temporary_failure
 from fidelis.embedding_windows import WindowVector
 from fidelis.passage_index import ExistingRecords, RecordIDConflict, passage_index, same_record_payload
 from fidelis.relation_envelope import (
@@ -260,6 +262,8 @@ def _find_duplicate(memory, user_id: str, fields: Mapping[str, str],
 
 
 def _index_write(mid: str, fields: Mapping[str, str], result: dict | None = None, *, strict=False) -> None:
+    global _last_saved
+    _last_saved = time.time()  # A write reached the store.
     if _temporal_index is None or not fields:
         if strict and fields.get("content_sha256") and temporal_enabled():
             raise BudgetHeld("temporal index unavailable; retain completed source")
@@ -385,6 +389,179 @@ def dead_count() -> int:
         return sum(1 for path in _dead_dir().iterdir() if path.suffix == ".json" and path.is_file())
     except FileNotFoundError:
         return 0
+
+
+def dead_letter_note(count: int) -> str:
+    """What a person should know about notes that replay has given up on."""
+    notes = "1 accepted note" if count == 1 else f"{count} accepted notes"
+    return (
+        f"{notes} could not be saved completely and {'is' if count == 1 else 'are'} no longer retried. "
+        "The original text is in the `dead` folder of the queue directory "
+        "(FIDELIS_QUEUE_DIR, default ~/.cogito/queue), with the last error when known. "
+        "A note you recovered by hand is still counted until you move its file."
+    )
+
+
+EMBEDDING_OUTAGE = (
+    "Ollama is not returning embeddings, so queued notes cannot be saved yet. "
+    "They are kept and retried automatically. Check Ollama."
+)
+FAILURES_PER_SWEEP = 10
+_PAUSE_SECS = 30  # Between two tries. It doubles up to eight minutes for a note that fails on its own.
+_last_saved = 0.0
+
+
+class _NotYet(Exception):
+    """Leave this note as it is: its target is still queued, or it belongs to another store."""
+
+
+def _last_try(path: Path) -> float:
+    """A queue file's time is when its note was last tried, so turns survive a restart."""
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def _is_due(path: Path) -> bool:
+    waited = time.time() - _last_try(path)
+    if 0 <= waited < _PAUSE_SECS:
+        return False
+    try:
+        rec = json.loads(path.read_text())
+        failures = max(int(rec.get("attempts", 0)), int(rec.get("failures", 0)))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return True  # The sweep deals with a damaged file.
+    return not 0 <= waited < _PAUSE_SECS * 2 ** min(failures, 4)
+
+
+def notes_due() -> bool:
+    """Whether a queued note has rested long enough since it was last tried."""
+    try:
+        return any(path.suffix == ".json" and _is_due(path) for path in _queue_dir().iterdir())
+    except OSError:
+        return False
+
+
+def _any_queued(record_ids: list[str], apart_from: Path) -> bool:
+    """Whether one of these notes is still in the queue."""
+    names = tuple(f"-{record_id}.json" for record_id in record_ids)
+    plain = all(re.fullmatch(r"[A-Za-z0-9_-]{1,128}", record_id) for record_id in record_ids)
+    for path in apart_from.parent.glob("*.json"):
+        if path == apart_from:
+            continue
+        if path.name.endswith(names):
+            return True
+        if not plain:  # Such an ID is not part of the file name.
+            try:
+                if json.loads(path.read_text()).get("id") in record_ids:
+                    return True
+            except (OSError, ValueError, AttributeError):
+                continue
+    return False
+
+
+def embedding_is_down(memory) -> bool:
+    """Whether even a plain word cannot be embedded, so that a failure is not a note's fault."""
+    model = getattr(memory, "embedding_model", None)
+    if model is None:
+        return False
+    try:
+        model.embed("ok")
+    except Exception:  # noqa: any failure here means nothing can be embedded now
+        return True
+    return False
+
+
+def _count_failure(rec: dict, error: str, *, charge: bool, alone: bool) -> None:
+    """``charge`` uses one of the note's retries. ``alone`` means other notes could be saved."""
+    rec["attempts"] = int(rec.get("attempts", 0)) + charge
+    rec["last_error"] = error
+    if charge or alone:
+        rec["failures"] = int(rec.get("failures", 0)) + 1
+
+
+def _sweep(memory, files: list[Path], attempt, record_failure, stats: dict, *, due_only: bool) -> None:
+    """Try the notes that were tried longest ago, until ten could not be saved.
+
+    So with n notes waiting, each gets a turn within n / 10 sweeps, rounded up. A timeout or
+    a server error never uses up a retry. Another failure does only if a plain word can
+    be embedded right after the sweep.
+
+    ``due_only`` leaves out notes that are resting. An explicit replay does not.
+    """
+    # Chance decides between notes of one sweep, so that a note which stops the model
+    # does not come before the same good note every time. Order carries no meaning:
+    # corrections wait for their targets, and mem0's extraction only adds memories.
+    files = sorted(files, key=lambda path: (_last_try(path), random.random()))
+    failed: list[tuple[Path, Exception]] = []
+    saved = held = 0
+    for path in files:
+        if due_only and not _is_due(path):
+            continue
+        try:
+            if attempt(path):
+                saved += 1
+            elif path.exists():  # Held back by a setting or by the store's limits.
+                _set_last_try(path, time.time())
+                held += 1
+        except _NotYet:
+            continue
+        except Exception as exc:
+            failed.append((path, exc))
+        if len(failed) + held == FAILURES_PER_SWEEP:
+            break
+    if not failed:
+        return
+    now = time.time()
+    counts = [not temporary_failure(exc) for _, exc in failed]
+    works = not embedding_is_down(memory)
+    others_saved = works and (bool(saved) or 0 <= now - _last_saved < 120 or len(files) == 1)
+    for (path, exc), counted in zip(failed, counts):
+        stats["failed"] += 1
+        try:
+            if path.exists():
+                record_failure(path, exc, charge=counted and works, alone=others_saved)
+        except Exception as error:
+            print(f"[fidelis] a failed try was not recorded: {type(error).__name__}", flush=True)
+        _set_last_try(path, now)
+    if not works or (not saved and len(failed) > 1 and not any(counts)):
+        stats.update(status="waiting", reason="embedding_unavailable", error=EMBEDDING_OUTAGE)
+
+
+def _set_last_try(path: Path, moment: float) -> None:
+    try:
+        os.utime(path, (moment, moment))
+    except OSError:  # noqa: silent — the note was settled meanwhile
+        pass
+
+
+def waiting_note(count: int) -> str:
+    notes = "1 accepted note is" if count == 1 else f"{count} accepted notes are"
+    return f"{notes} waiting to be saved and will be retried automatically."
+
+
+def failing_note(ids: list[str]) -> str:
+    shown = ", ".join(ids[:3]) + (f" and {len(ids) - 3} more" if len(ids) > 3 else "")
+    return (f"{'Note' if len(ids) == 1 else 'Notes'} {shown} keeps failing while others can be saved. "
+            "The text and the last error are in the queue directory (FIDELIS_QUEUE_DIR, default ~/.cogito/queue)."
+            ).replace("keeps", "keeps" if len(ids) == 1 else "keep")
+
+
+def failing_notes(limit: int = 1000) -> list[str]:
+    """IDs of queued notes that keep failing while other notes or a check succeed."""
+    failing = []
+    try:
+        for path in sorted(_queue_dir().glob("*.json"))[:limit]:
+            try:
+                rec = json.loads(path.read_text())
+            except (OSError, ValueError):
+                continue
+            if isinstance(rec, dict) and int(rec.get("failures", 0)) >= 2:
+                failing.append(str(rec.get("id") or path.stem))
+    except OSError:
+        pass
+    return failing
 
 
 def _embed_bounded(embedding_model, text: str, **kwargs):
@@ -578,18 +755,19 @@ def safe_add(
         return {"status": "queued", "id": mid, "reason": f"{type(e).__name__}: {e}"}
 
 
-def replay_queue(memory, user_id: str) -> dict:
+def replay_queue(memory, user_id: str, *, due_only: bool = False) -> dict:
+    """Save queued notes. ``due_only`` leaves out the ones that failed a short while ago."""
     budget = getattr(memory, "_fidelis_budget", None)
     if isinstance(budget, UnavailableBudget):
         return {**rejection("budget_unavailable"), "replayed": 0, "remaining": None,
                 "replayed_verbatim": 0, "failed": 0, "dead_lettered": 0, "partial": 0}
     if budget is not None:
         with budget.replay_claim():
-            return _replay_budgeted(memory, user_id, budget)
-    return _replay_queue(memory, user_id)
+            return _replay_budgeted(memory, user_id, budget, due_only=due_only)
+    return _replay_queue(memory, user_id, due_only=due_only)
 
 
-def _replay_budgeted(memory, user_id: str, budget) -> dict:
+def _replay_budgeted(memory, user_id: str, budget, *, due_only: bool = False) -> dict:
     del user_id  # Each retained item preserves its original namespace.
     qdir = budget.queue
     stats = {"replayed": 0, "remaining": 0, "replayed_verbatim": 0,
@@ -605,130 +783,143 @@ def _replay_budgeted(memory, user_id: str, budget) -> dict:
             with budget.locked():
                 budget.retained(memory.vector_store)
         except BudgetHeld:
-            return {**stats, "failed": len(pending_files), "remaining": len(pending_files)}
-    for qfile in pending_files:
+            return {**stats, "failed": len(pending_files), "remaining": len(pending_files),
+                    "reason": "budget_unavailable"}
+
+    def attempt(qfile: Path) -> bool:
         try:
-            with budget.locked():
-                if not qfile.exists():  # Another completed source may have settled it.
-                    continue
-                rec = budget.read_source(qfile)
-                if not rec:
-                    budget.retire(qfile)
-                    stats["dead_lettered"] += 1
-                    continue
-            if rec.get("_budget_owner") not in {None, budget.owner}:
-                continue
-            if rec.get("status") == "partial":
-                with budget.locked():
-                    budget.terminal(qfile, rec.get("actions", []), rec.get("last_error", "inspect accepted IDs"))
-                stats["partial"] += 1
-                stats["dead_lettered"] += 1
-                continue
-            previous = budget.prior_actions(memory.vector_store, qfile)
-            if previous:
-                with budget.locked():
-                    if rec.get("kind") == "store" and previous[0]["event"] == "ADD":
-                        budget.complete(memory.vector_store, qfile)
-                        stats["replayed"] += 1
-                    else:
-                        # Re-running extraction could duplicate or change an
-                        # already accepted subset. Keep its original source.
-                        budget.terminal(qfile, previous, "interrupted extraction; inspect accepted IDs before retrying")
-                        stats["partial"] += 1
-                        stats["dead_lettered"] += 1
-                continue
-            declarations = _declared_temporal(rec.get("metadata"))
-            if not temporal_enabled() and any(key in declarations for key in TEMPORAL_FIELDS):
-                stats["deferred_temporal"] = stats.get("deferred_temporal", 0) + 1
-                continue
-            decision = write_gate.evaluate(str(rec.get("text") or ""), config=_gate_config)
-            if not decision.accept:
-                with budget.locked():
-                    rec["last_error"] = f"rejected: {decision.reason}"
-                    _atomic_write_json(qfile, rec)
-                    budget.retire(qfile)
-                stats["dead_lettered"] += 1
-                continue
-            pending = (rec.get("metadata") or {}).get("_pending_supersedes_check")
-            if pending:
-                verification, _ = budget.guard(memory)
-                unknown, _ = _supersedes_targets_exist(verification, rec["user_id"], pending)
-                if unknown:
-                    with budget.locked():
-                        rec["last_error"] = "rejected: supersession target is absent"
-                        _atomic_write_json(qfile, rec)
-                        budget.retire(qfile)
-                    stats["dead_lettered"] += 1
-                    continue
-            run, audit = budget.guard(memory, source=qfile, verbatim=rec.get("kind") == "store")
-            if rec.get("kind") == "store":
-                _replay_verbatim(run, rec)
-                actual = None
-            else:
-                result = None
-                try:
-                    result = run.add(rec["text"], user_id=rec["user_id"])
-                except Exception:
-                    if audit.actions or audit.unknown or audit.refused or audit.unpersisted or audit.held:
-                        actual = outcome(audit)
-                    else:
-                        actual = None
-                else:
-                    actual = outcome(audit, result)
-                if actual is None and not audit.actions:
-                    # A failed embedding leaves the extraction request intact.
-                    # Once the fallback can write, commit the verbatim decision
-                    # before using the reserved slot.
-                    vector = _embed_bounded(run.embedding_model, rec["text"])
-                    with budget.locked():
-                        rec.update(kind="store", original_kind="add")
-                        _atomic_write_json(qfile, rec)
-                        _sync_directory(qfile.parent)
-                    audit.verbatim = True
-                    _replay_verbatim(run, rec, vector=vector)
-                    stats["replayed_verbatim"] += 1
-            if actual is not None:
-                if actual.get("accepted_count") or audit.unknown or actual.get("status") == "unknown":
-                    with budget.locked():
-                        budget.terminal(qfile, audit.actions, actual["reason"])
-                    stats["partial"] += 1
-                    stats["dead_lettered"] += 1
-                    continue
-                if actual["reason"] == "budget_exceeded":
-                    raise BudgetExceeded(actual["reason"])
-                if actual["reason"] == "budget_unavailable" and audit.held:
-                    raise BudgetHeld(actual["reason"])
-                if actual["reason"] == "backend_write_failed":
-                    raise OSError(actual["reason"])
-                raise BudgetUnavailable(actual["reason"])
-            with budget.locked():
-                qfile.unlink()
-                _sync_directory(qfile.parent)
-            stats["replayed"] += 1
+            return _replay_one_budgeted(memory, budget, qfile, stats)
         except (BudgetHeld, BudgetExceeded):
             # Store-wide holds are not execution failures of an admitted source.
             stats["failed"] += 1
-        except Exception as exc:
-            stats["failed"] += 1
-            if not qfile.exists():
-                continue
-            with budget.locked():
-                rec = json.loads(qfile.read_text())
-                rec["attempts"] = int(rec.get("attempts", 0)) + 1
-                rec["last_error"] = type(exc).__name__
-                _atomic_write_json(qfile, rec)
-                if rec["attempts"] >= MAX_ATTEMPTS:
-                    try:
-                        budget.retire(qfile)
-                    except BudgetHeld:
-                        # Leave both sources for inspection and continue the sweep.
-                        continue
-                    stats["dead_lettered"] += 1
+            return False
+
+    def record_failure(qfile: Path, exc: Exception, *, charge: bool, alone: bool) -> None:
+        if not qfile.exists():
+            return
+        with budget.locked():
+            rec = json.loads(qfile.read_text())
+            _count_failure(rec, type(exc).__name__, charge=charge, alone=alone)
+            _atomic_write_json(qfile, rec)
+            if charge and rec["attempts"] >= MAX_ATTEMPTS:
+                try:
+                    budget.retire(qfile)
+                except BudgetHeld:
+                    # Leave both sources for inspection and continue the sweep.
+                    return
+                stats["dead_lettered"] += 1
+
+    _sweep(memory, pending_files, attempt, record_failure, stats, due_only=due_only)
     stats["remaining"] = queued_count()
     return stats
 
 
-def _replay_queue(memory, user_id: str) -> dict:
+def _replay_one_budgeted(memory, budget, qfile: Path, stats: dict) -> bool:
+    """Save one queued note. True when it was saved, False when it was settled or skipped."""
+    with budget.locked():
+        if not qfile.exists():  # Another completed source may have settled it.
+            return False
+        rec = budget.read_source(qfile)
+        if not rec:
+            budget.retire(qfile)
+            stats["dead_lettered"] += 1
+            return False
+    if rec.get("_budget_owner") not in {None, budget.owner}:
+        raise _NotYet
+    if rec.get("status") == "partial":
+        with budget.locked():
+            budget.terminal(qfile, rec.get("actions", []), rec.get("last_error", "inspect accepted IDs"))
+        stats["partial"] += 1
+        stats["dead_lettered"] += 1
+        return False
+    previous = budget.prior_actions(memory.vector_store, qfile)
+    if previous:
+        with budget.locked():
+            if rec.get("kind") == "store" and previous[0]["event"] == "ADD":
+                budget.complete(memory.vector_store, qfile)
+                stats["replayed"] += 1
+            else:
+                # Re-running extraction could duplicate or change an
+                # already accepted subset. Keep its original source.
+                budget.terminal(qfile, previous, "interrupted extraction; inspect accepted IDs before retrying")
+                stats["partial"] += 1
+                stats["dead_lettered"] += 1
+        return False
+    declarations = _declared_temporal(rec.get("metadata"))
+    if not temporal_enabled() and any(key in declarations for key in TEMPORAL_FIELDS):
+        stats["deferred_temporal"] = stats.get("deferred_temporal", 0) + 1
+        return False
+    decision = write_gate.evaluate(str(rec.get("text") or ""), config=_gate_config)
+    if not decision.accept:
+        with budget.locked():
+            rec["last_error"] = f"rejected: {decision.reason}"
+            _atomic_write_json(qfile, rec)
+            budget.retire(qfile)
+        stats["dead_lettered"] += 1
+        return False
+    pending = (rec.get("metadata") or {}).get("_pending_supersedes_check")
+    if pending:
+        verification, _ = budget.guard(memory)
+        queued = _any_queued(pending, qfile)  # Looked up first, because a target moves to the store.
+        unknown, _ = _supersedes_targets_exist(verification, rec["user_id"], pending)
+        if unknown and queued:
+            raise _NotYet
+        if unknown:
+            with budget.locked():
+                rec["last_error"] = "rejected: supersession target is absent"
+                _atomic_write_json(qfile, rec)
+                budget.retire(qfile)
+            stats["dead_lettered"] += 1
+            return False
+    run, audit = budget.guard(memory, source=qfile, verbatim=rec.get("kind") == "store")
+    if rec.get("kind") == "store":
+        _replay_verbatim(run, rec)
+        actual = None
+    else:
+        result = None
+        try:
+            result = run.add(rec["text"], user_id=rec["user_id"])
+        except Exception:
+            if audit.actions or audit.unknown or audit.refused or audit.unpersisted or audit.held:
+                actual = outcome(audit)
+            else:
+                actual = None
+        else:
+            actual = outcome(audit, result)
+        if actual is None and not audit.actions:
+            # A failed embedding leaves the extraction request intact.
+            # Once the fallback can write, commit the verbatim decision
+            # before using the reserved slot.
+            vector = _embed_bounded(run.embedding_model, rec["text"])
+            with budget.locked():
+                rec.update(kind="store", original_kind="add")
+                _atomic_write_json(qfile, rec)
+                _sync_directory(qfile.parent)
+            audit.verbatim = True
+            _replay_verbatim(run, rec, vector=vector)
+            stats["replayed_verbatim"] += 1
+    if actual is not None:
+        if actual.get("accepted_count") or audit.unknown or actual.get("status") == "unknown":
+            with budget.locked():
+                budget.terminal(qfile, audit.actions, actual["reason"])
+            stats["partial"] += 1
+            stats["dead_lettered"] += 1
+            return False
+        if actual["reason"] == "budget_exceeded":
+            raise BudgetExceeded(actual["reason"])
+        if actual["reason"] == "budget_unavailable" and audit.held:
+            raise BudgetHeld(actual["reason"])
+        if actual["reason"] == "backend_write_failed":
+            raise OSError(actual["reason"])
+        raise BudgetUnavailable(actual["reason"])
+    with budget.locked():
+        qfile.unlink()
+        _sync_directory(qfile.parent)
+    stats["replayed"] += 1
+    return True
+
+
+def _replay_queue(memory, user_id: str, *, due_only: bool = False) -> dict:
     """Replay queued writes through mem0. Removes successfully replayed records.
 
     Two-stage fallback for "add"-kind items: first try the full mem0.add() path
@@ -742,115 +933,117 @@ def _replay_queue(memory, user_id: str) -> dict:
     poisoned write cannot keep the replay loop hot forever.
     """
     qdir = _queue_dir()
+    stats = {"replayed": 0, "replayed_verbatim": 0, "failed": 0, "dead_lettered": 0, "remaining": 0}
     if not qdir.exists():
-        return {"replayed": 0, "remaining": 0, "replayed_verbatim": 0, "failed": 0, "dead_lettered": 0}
-    replayed = 0
-    replayed_verbatim = 0
-    failed = 0
-    dead_lettered = 0
-    deferred_temporal = 0
+        return stats
+
+    def attempt(qfile: Path) -> bool:
+        return _replay_one(memory, qfile, stats)
+
+    def record_failure(qfile: Path, exc: Exception, *, charge: bool, alone: bool) -> None:
+        rec = json.loads(qfile.read_text())
+        _count_failure(rec, f"{type(exc).__name__}: {exc}", charge=charge, alone=alone)
+        if (charge and rec["attempts"] >= MAX_ATTEMPTS) or isinstance(exc, RecordIDConflict):
+            _ensure_dead()
+            _atomic_write_json(_dead_dir() / qfile.name, rec)
+            try:
+                qfile.unlink()
+            except OSError:  # noqa: silent — file already moved
+                pass
+            stats["dead_lettered"] += 1
+            stats["failed"] -= 1
+        else:
+            _atomic_write_json(qfile, rec)
+
+    files = [path for path in qdir.glob("*.json") if path.is_file()]
+    _sweep(memory, files, attempt, record_failure, stats, due_only=due_only)
+    stats["remaining"] = len([p for p in qdir.glob("*.json") if p.is_file()])
+    return stats
+
+
+def _replay_one(memory, qfile: Path, stats: dict) -> bool:
+    """Save one queued note. True when it was saved, False when it was settled or skipped."""
     ddir = _dead_dir()
-    for qfile in sorted(qdir.glob("*.json")):
-        if not qfile.is_file():
-            continue
+    if not qfile.is_file():
+        return False
+    try:
+        rec = json.loads(qfile.read_text())
+        rec.get("text")
+    except Exception:  # noqa: silent — corrupted queue file moved to dead-letter for inspection
+        _move_to_dead(qfile)
+        stats["dead_lettered"] += 1
+        return False
+    declarations = _declared_temporal(rec.get("metadata"))
+    if not temporal_enabled() and any(key in declarations for key in TEMPORAL_FIELDS):
+        stats["deferred_temporal"] = stats.get("deferred_temporal", 0) + 1
+        return False
+    # Writes queued before the gate existed (or by another client) are
+    # gated here. A rejected record is dead-lettered for inspection, never
+    # inserted and never silently unlinked.
+    decision = write_gate.evaluate(str(rec.get("text") or ""), config=_gate_config)
+    if not decision.accept:
+        rec["last_error"] = f"rejected: {decision.reason}"
+        _ensure_dead()
+        _atomic_write_json(ddir / qfile.name, rec)
         try:
-            rec = json.loads(qfile.read_text())
-        except Exception:  # noqa: silent — corrupted queue file moved to dead-letter for inspection
-            _move_to_dead(qfile)
-            dead_lettered += 1
-            continue
-        declarations = _declared_temporal(rec.get("metadata"))
-        if not temporal_enabled() and any(key in declarations for key in TEMPORAL_FIELDS):
-            deferred_temporal += 1
-            continue
-        # Writes queued before the gate existed (or by another client) are
-        # gated here. A rejected record is dead-lettered for inspection, never
-        # inserted and never silently unlinked.
-        decision = write_gate.evaluate(str(rec.get("text") or ""), config=_gate_config)
-        if not decision.accept:
-            rec["last_error"] = f"rejected: {decision.reason}"
+            qfile.unlink()
+        except OSError:  # noqa: silent — file already moved
+            pass
+        stats["dead_lettered"] += 1
+        return False
+    # A record queued because its declared supersedes ids could not be
+    # verified (store was unavailable, docs/TIME-AWARE-SPEC.md F1a) is
+    # re-checked here, now that we are attempting replay. If the store is
+    # reachable and the id(s) still do not exist, dead-letter with a
+    # clear reason instead of writing an unverified supersession or
+    # retrying forever. If verification itself still fails (store still
+    # down), fall through to the normal replay attempt below, which will
+    # fail the same way and count against the ordinary retry budget.
+    rec_metadata = rec.get("metadata")
+    pending_ids = (
+        rec_metadata.get("_pending_supersedes_check")
+        if isinstance(rec_metadata, dict)
+        else None
+    )
+    if pending_ids:
+        queued = _any_queued(pending_ids, qfile)  # Looked up first, because a target moves to the store.
+        try:
+            unknown, _ = _supersedes_targets_exist(memory, rec.get("user_id"), pending_ids)
+        except Exception:  # noqa: fail-open -- still unverifiable; try the normal replay path
+            unknown = None
+        if unknown and queued:
+            raise _NotYet
+        if unknown:
+            rec["last_error"] = (
+                "rejected: supersedes id(s) not found: " + ", ".join(unknown)
+            )
             _ensure_dead()
             _atomic_write_json(ddir / qfile.name, rec)
             try:
                 qfile.unlink()
             except OSError:  # noqa: silent — file already moved
                 pass
-            dead_lettered += 1
-            continue
-        # A record queued because its declared supersedes ids could not be
-        # verified (store was unavailable, docs/TIME-AWARE-SPEC.md F1a) is
-        # re-checked here, now that we are attempting replay. If the store is
-        # reachable and the id(s) still do not exist, dead-letter with a
-        # clear reason instead of writing an unverified supersession or
-        # retrying forever. If verification itself still fails (store still
-        # down), fall through to the normal replay attempt below, which will
-        # fail the same way and count against the ordinary retry budget.
-        rec_metadata = rec.get("metadata")
-        pending_ids = (
-            rec_metadata.get("_pending_supersedes_check")
-            if isinstance(rec_metadata, dict)
-            else None
-        )
-        if pending_ids:
-            try:
-                unknown, _ = _supersedes_targets_exist(memory, rec.get("user_id"), pending_ids)
-            except Exception:  # noqa: fail-open -- still unverifiable; try the normal replay path
-                unknown = None
-            if unknown:
-                rec["last_error"] = (
-                    "rejected: supersedes id(s) not found: " + ", ".join(unknown)
-                )
-                _ensure_dead()
-                _atomic_write_json(ddir / qfile.name, rec)
-                try:
-                    qfile.unlink()
-                except OSError:  # noqa: silent — file already moved
-                    pass
-                dead_lettered += 1
-                continue
+            stats["dead_lettered"] += 1
+            return False
+    if rec.get("kind") == "store":
+        _replay_verbatim(memory, rec)
+    else:
+        # The extraction LLM can fail two ways: raise (model unreachable)
+        # OR return zero facts without raising (e.g. llm_model=noop:0b).
+        # Both must trigger the verbatim fallback, else the queued write
+        # is silently dropped on replay — the exact loss this layer exists
+        # to prevent.
+        add_result = None
         try:
-            if rec.get("kind") == "store":
-                _replay_verbatim(memory, rec)
-            else:
-                # The extraction LLM can fail two ways: raise (model unreachable)
-                # OR return zero facts without raising (e.g. llm_model=noop:0b).
-                # Both must trigger the verbatim fallback, else the queued write
-                # is silently dropped on replay — the exact loss this layer exists
-                # to prevent.
-                add_result = None
-                try:
-                    add_result = memory.add(rec["text"], user_id=rec["user_id"])
-                except Exception:
-                    add_result = None
-                if not _usable_extracted_memories(add_result):
-                    _replay_verbatim(memory, rec)
-                    replayed_verbatim += 1
-            qfile.unlink()
-            replayed += 1
-        except Exception as e:
-            attempts = int(rec.get("attempts", 0)) + 1
-            rec["attempts"] = attempts
-            rec["last_error"] = f"{type(e).__name__}: {e}"
-            if attempts >= MAX_ATTEMPTS or isinstance(e, RecordIDConflict):
-                _ensure_dead()
-                _atomic_write_json(ddir / qfile.name, rec)
-                try:
-                    qfile.unlink()
-                except OSError:  # noqa: silent — file already moved
-                    pass
-                dead_lettered += 1
-            else:
-                _atomic_write_json(qfile, rec)
-                failed += 1
-    remaining = len([p for p in qdir.glob("*.json") if p.is_file()])
-    return {
-        "replayed": replayed,
-        "replayed_verbatim": replayed_verbatim,
-        "failed": failed,
-        "dead_lettered": dead_lettered,
-        "remaining": remaining,
-        **({"deferred_temporal": deferred_temporal} if deferred_temporal else {}),
-    }
+            add_result = memory.add(rec["text"], user_id=rec["user_id"])
+        except Exception:
+            add_result = None
+        if not _usable_extracted_memories(add_result):
+            _replay_verbatim(memory, rec)
+            stats["replayed_verbatim"] += 1
+    qfile.unlink()
+    stats["replayed"] += 1
+    return True
 
 
 def _move_to_dead(qfile: Path) -> None:

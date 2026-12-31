@@ -34,6 +34,7 @@ import argparse
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -453,15 +454,24 @@ def cmd_add(args):
 
 
 def cmd_health(args):
-    from fidelis.diagnostics import format_health_count
+    from fidelis.diagnostics import format_health_count, health_problems
 
     result = _get("/health")
+    for _ in range(20):
+        if result.get("probe_refreshing") is not True:
+            break
+        time.sleep(0.5)  # The status is not final while the service is checking itself.
+        result = _get("/health")
     status = result.get("status", "unknown")
     count = format_health_count(result)
     version = result.get("version", "?")
     calibrated = "yes" if result.get("calibrated") else "no"
     has_snapshot = "yes" if result.get("snapshot") else "no"
     print(f"status: {status}  |  memories: {count}  |  version: {version}  |  calibrated: {calibrated}  |  snapshot: {has_snapshot}")
+    for problem in health_problems(result):
+        print(f"problem: {problem}")
+    if status != "ok":
+        raise SystemExit(1)
 
 
 def cmd_doctor(args):

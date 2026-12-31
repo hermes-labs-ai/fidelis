@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Health is `degraded` while accepted notes are waiting or could not be saved, and
+  when their folder cannot be read. It lists each reason in `problems`.
+  `fidelis health` and `fidelis doctor` exit with status 1 in those cases.
+- One queued note that fails no longer holds up the others. A queued correction
+  waits for the note it corrects. Timeouts and server errors from Ollama never
+  use up a note's retries.
+- Health in HTTP, MCP and the CLI counts notes that were set aside after
+  repeated failures and says where their original text is.
 - Document [Pi prompt-time recall](docs/full-reference.md#pi-prompt-time-recall)
   for Fidelis 0.3.0 and explain which prompts and notes can appear in logs,
   saved sessions and model requests.

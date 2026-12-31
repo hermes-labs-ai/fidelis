@@ -8,6 +8,7 @@ import ipaddress
 import json
 import shlex
 import sys
+import time
 import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
@@ -27,6 +28,33 @@ class SetupError(RuntimeError):
 
 class EndpointUnavailable(SetupError):
     """The endpoint could not be reached."""
+
+
+def exception_causes(exc: BaseException | None):
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        yield exc
+        exc = exc.__cause__ or exc.__context__
+
+
+def temporary_failure(exc: BaseException | None) -> bool:
+    """Whether a timeout, a lost connection or a server error is behind this exception.
+
+    The same request can succeed later, so it says nothing about the note itself.
+    """
+    for cause in exception_causes(exc):
+        status = getattr(cause, "status_code", None)
+        if not isinstance(status, int):
+            status = getattr(getattr(cause, "response", None), "status_code", None)
+        if isinstance(status, int) and status > 0:
+            if status >= 500 or status in (408, 429):
+                return True
+        elif isinstance(cause, (ConnectionError, TimeoutError)) or (
+            type(cause).__module__.partition(".")[0] in {"httpx", "httpcore", "urllib3"}
+        ):
+            return True
+    return False
 
 
 class _NoRedirects(urllib.request.HTTPRedirectHandler):
@@ -152,6 +180,14 @@ def format_health_count(health: dict) -> str:
     return f"{count} (cached, health check in progress)" if refreshing else str(count)
 
 
+def health_problems(health: dict) -> list[str]:
+    """The service's own reasons for being degraded, also from a server that sends no list."""
+    problems = health.get("problems")
+    if isinstance(problems, list):
+        return [str(problem) for problem in problems]
+    return [str(health[key]) for key in ("search_error", "dead_letter_note") if health.get(key)]
+
+
 def _check_server(base_url: str, config_port: int) -> str:
     """Inspect the same loopback port used by regular client commands."""
     try:
@@ -165,6 +201,11 @@ def _check_server(base_url: str, config_port: int) -> str:
         raise SetupError("Set FIDELIS_PORT or COGITO_PORT to an integer from 1 through 65535.")
     try:
         health = local_json(f"http://127.0.0.1:{port}/health")
+        for _ in range(20):
+            if health.get("probe_refreshing") is not True:
+                break
+            time.sleep(0.5)  # The answer is not final while the service is checking itself.
+            health = local_json(f"http://127.0.0.1:{port}/health")
     except EndpointUnavailable:
         if type(config_port) is int and 0 < config_port <= 65535 and config_port != port:
             raise SetupError(
@@ -188,6 +229,9 @@ def _check_server(base_url: str, config_port: int) -> str:
             f"The server on port {port} reports a different Fidelis version. "
             f"Use the {__version__} service with this client, or switch the client to the service's version."
         )
+    problems = health_problems(health)
+    if problems:
+        raise SetupError(f"The Fidelis service on port {port} is degraded. " + " ".join(problems))
     if health.get("probe_refreshing") is True:
         return f"Fidelis {version} is checking its store on port {port}. Run doctor again shortly."
     if status == "degraded":

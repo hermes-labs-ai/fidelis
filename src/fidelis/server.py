@@ -83,12 +83,17 @@ from fidelis.degrade import (
     _queue_dir,
     configure_temporal,
     dead_count,
+    dead_letter_note,
+    failing_note,
+    failing_notes,
+    notes_due,
     queued_count,
     reconcile_temporal_index,
     replay_queue,
     safe_add,
     temporal_enabled,
     temporal_index,
+    waiting_note,
 )
 from fidelis.embedding_windows import configure_ollama_embeddings
 from fidelis.evidence_status import (
@@ -397,6 +402,15 @@ class _BoundedThreadingHTTPServer(ThreadingHTTPServer):
         finally:
             if acquired:
                 self._inflight.release(acquired)
+
+
+_HEALTH_WORDS = {
+    "search_failing": "A test search failed. Check the server's log.",
+    "refresh_start_failed": "The health check could not start. Check the server's log.",
+    "canonical_embedding_incompatible": (
+        "Stored notes were embedded with a different model, so vector search cannot use them."
+    ),
+}
 
 
 class MemoryHolder:
@@ -1210,6 +1224,53 @@ def make_handler(memory: object, cfg: dict) -> type:
         except OSError:
             return None
 
+    def _health_dead_letters() -> dict:
+        try:
+            count = dead_count()
+        except OSError:
+            return {"dead_letter": None}
+        return {"dead_letter": count, **({"dead_letter_note": dead_letter_note(count)} if count else {})}
+
+    _failing = {"stamp": None, "ids": []}
+
+    def _failing_notes() -> list[str]:
+        """Read the queue again only after it changed."""
+        try:
+            stamp = _queue_dir().stat().st_mtime_ns
+        except OSError:
+            return []
+        if stamp != _failing["stamp"]:
+            _failing.update(stamp=stamp, ids=failing_notes())
+        return _failing["ids"]
+
+    def _explain_health(payload: dict) -> dict:
+        """List in plain words what is wrong, and never report `ok` with such a list."""
+        problems = []
+        if payload.get("store_loaded") is False and memory.last_error and not payload.get("search_error"):
+            payload["search_error"] = "The store could not be opened. Check the server's log."
+        error = payload.get("search_error")
+        if error and error != "initializing":
+            problems.append(_HEALTH_WORDS.get(error, error))
+        if payload.get("write_available") is False and payload.get("store_loaded"):
+            problems.append("The store cannot accept notes right now. Check the server's log.")
+        if payload.get("queued") is None:
+            problems.append("The queue directory cannot be read.")
+        if payload.get("queued"):
+            problems.append(waiting_note(payload["queued"]))
+            if failing := _failing_notes():
+                problems.append(failing_note(failing))
+        if payload.get("dead_letter") is None:
+            problems.append(
+                "The folder of notes that could not be saved cannot be read, so their number is unknown. "
+                "Check the permissions of `dead` in the queue directory."
+            )
+        if payload.get("dead_letter_note"):
+            problems.append(payload["dead_letter_note"])
+        payload["problems"] = problems
+        if problems:
+            payload["status"] = "degraded"
+        return payload
+
     class Handler(BaseHTTPRequestHandler):
         prime_health = staticmethod(_prime_health)
         invalidate_health_cache = staticmethod(_invalidate_health_cache)
@@ -1244,15 +1305,15 @@ def make_handler(memory: object, cfg: dict) -> type:
         def do_GET(self):
             if isinstance(memory, MemoryHolder) and not memory.ready:
                 if self.path == "/health":
-                    self._json({
+                    self._json(_explain_health({
                         "status": "degraded" if memory.last_error else "ok",
-                        "count": -1, "queued": _health_queue_count(),
+                        "count": -1, "queued": _health_queue_count(), **_health_dead_letters(),
                         "index_lag": None,
                         "version": __version__, "store_loaded": False,
                         "read_ready": False, "write_available": False,
                         "calibrated": bool(cfg.get("vocab_map")),
                         "snapshot": _snapshot_path(cfg).exists(),
-                    })
+                    }))
                     return
                 if self.path not in ("/live", "/snapshot", "/capabilities"):
                     try:
@@ -1285,6 +1346,7 @@ def make_handler(memory: object, cfg: dict) -> type:
                         "status": status,
                         "count": count,
                         "queued": _health_queue_count(),
+                        **_health_dead_letters(),
                         "index_lag": _cached_index_lag(),
                         "probe_age_s": probe_age,
                         "probe_refreshing": refreshing,
@@ -1306,11 +1368,12 @@ def make_handler(memory: object, cfg: dict) -> type:
                             payload["status"] = "degraded"
                     if payload["queued"] is None:
                         payload["status"] = "degraded"
+                    if not search_ok:
+                        payload["search_error"] = search_err
+                    _explain_health(payload)
                     payload["capabilities"] = _runtime_capabilities(
                         str(payload["status"])
                     )
-                    if not search_ok:
-                        payload["search_error"] = search_err
                     self._json(payload)
                 elif self.path == "/seed-destination":
                     active = memory.get_for_write() if isinstance(memory, MemoryHolder) else memory
@@ -1337,7 +1400,7 @@ def make_handler(memory: object, cfg: dict) -> type:
                     # startup and periodically via the background thread.
                     active_memory = memory.get_for_write() if isinstance(memory, MemoryHolder) else memory
                     result = replay_queue(active_memory, user_id=user_id)
-                    self._json(result, 503 if result.get("status") == "rejected" else 200)
+                    self._json(result, 503 if result.get("status") in {"rejected", "waiting"} else 200)
                 elif self.path == "/stats":
                     # PACKET F2c: cheap, sidecar-backed store-wide counts.
                     # Deliberately a separate endpoint from /health -- /health's
@@ -1881,44 +1944,31 @@ def _serve(cfg: dict, host: str, *, keep_lease: threading.Event | None = None) -
     # drain. Items stay in the queue across server restarts.
     def _replay_loop():
         stop_event.wait(5)  # let serve_forever() bind first
-        # Exponential backoff: base 60s, doubles on no-progress sweeps,
-        # capped at 30 min. Resets to base on any successful replay.
-        # Prevents the forever-warm-LLM heat bug when the queue is
-        # non-empty but every item keeps failing (e.g. Ollama model
-        # missing or unreachable). Combined with MAX_ATTEMPTS dead-letter
-        # in degrade.py, the queue cannot stay hot indefinitely.
-        BASE = 60
-        MAX = 1800
-        sleep_s = BASE
+        # A sweep takes the notes that were tried longest ago and stops after
+        # ten failures. A note rests between tries, so the queue stays cool.
+        # Only trying a real note shows whether it can be saved now.
+        TICK = 10
+        PAUSE = 30
+        next_sweep = 0.0
         while not stop_event.is_set():
             try:
-                pending = queued_count()
-                if pending > 0:
-                    # Sweeping requires the real Memory object; if it can't
-                    # be constructed yet (Ollama still unreachable), this
-                    # raises and the outer except below backs off — the
-                    # queue simply waits for a later sweep, same as before.
-                    active_memory = memory.get_for_write()
-                    result = replay_queue(active_memory, user_id=cfg["user_id"])
-                    print(
-                        f"[fidelis] queue sweep: replayed={result.get('replayed', 0)} "
-                        f"(verbatim_fallback={result.get('replayed_verbatim', 0)}) "
-                        f"failed={result.get('failed', 0)} "
-                        f"dead_lettered={result.get('dead_lettered', 0)} "
-                        f"remaining={result.get('remaining', 0)} "
-                        f"next_sweep_s={sleep_s}",
-                        flush=True,
-                    )
-                    if result.get("replayed", 0) > 0:
-                        sleep_s = BASE
-                    else:
-                        sleep_s = min(sleep_s * 2, MAX)
-                else:
-                    sleep_s = BASE
+                if time.monotonic() >= next_sweep and notes_due():
+                    next_sweep = time.monotonic() + PAUSE  # Stays if the store cannot be used.
+                    result = replay_queue(memory.get_for_write(), user_id=cfg["user_id"], due_only=True)
+                    if result.get("reason") != "budget_unavailable":
+                        next_sweep = 0.0
+                    if any(result.get(key) for key in ("replayed", "failed", "dead_lettered")):
+                        print(
+                            f"[fidelis] queue sweep: replayed={result.get('replayed', 0)} "
+                            f"(verbatim_fallback={result.get('replayed_verbatim', 0)}) "
+                            f"failed={result.get('failed', 0)} "
+                            f"dead_lettered={result.get('dead_lettered', 0)} "
+                            f"remaining={result.get('remaining', 0)}",
+                            flush=True,
+                        )
             except Exception as e:
                 logger.debug("background replay tick failed: %s", e)
-                sleep_s = min(sleep_s * 2, MAX)
-            stop_event.wait(sleep_s)
+            stop_event.wait(TICK)
     replay_thread = threading.Thread(target=_replay_loop, daemon=True, name="fidelis-replay")
 
     port = cfg["port"]

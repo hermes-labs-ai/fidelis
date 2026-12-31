@@ -1473,7 +1473,7 @@ def _tool_health(arguments: dict) -> str:
     """fidelis_health (PACKET F3): up/down plus F2c store-wide stats in one
     call. `calibrated`/`snapshot` are dropped from this rendering -- testers
     could not interpret them and no agent decision depends on them (T4)."""
-    from fidelis.diagnostics import format_health_count
+    from fidelis.diagnostics import format_health_count, health_problems
 
     res = _http_get("/health")
     if res.get("error"):
@@ -1482,6 +1482,7 @@ def _tool_health(arguments: dict) -> str:
         f"status: {res.get('status')} | memories: {format_health_count(res)} | "
         f"version: {res.get('version')}"
     )
+    line1 += "".join(f"\nproblem: {problem}" for problem in health_problems(res))
     stats = _http_get("/stats")
     if stats.get("http_status") == 404:
         return (
