@@ -147,15 +147,18 @@ def test_retargeted_queue_cannot_hide_retained_records(queue, tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("dead", [False, True])
-def test_managed_inventory_cannot_switch_queues_temporarily(queue, tmp_path, monkeypatch, dead):
+@pytest.mark.parametrize("mode", ["managed", "unmanaged", "cold"])
+def test_inventory_cannot_switch_queues_temporarily(queue, tmp_path, monkeypatch, dead, mode):
     link = tmp_path / "configured"
     link.symlink_to(queue, target_is_directory=True)
     monkeypatch.setenv("FIDELIS_QUEUE_DIR", str(link))
     other = tmp_path / "empty"
     other.mkdir()
     memory = _store()
-    memory._fidelis_budget = server.StoreBudget(tmp_path / "store", link)
-    handler = _handler(memory)
+    if mode == "managed":
+        memory._fidelis_budget = server.StoreBudget(tmp_path / "store", link)
+    service = server.MemoryHolder({}) if mode == "cold" else memory
+    handler = _handler(service)
     monkeypatch.setattr(server, "store_stats", lambda *args: {"current": 5})
     folder = queue / "dead" if dead else queue
     total = 1 if dead else watch_cmd.HEALTH_QUEUE_PAUSE
@@ -176,9 +179,51 @@ def test_managed_inventory_cannot_switch_queues_temporarily(queue, tmp_path, mon
     monkeypatch.setattr(server, name, during_count)
     field = "dead_letter" if dead else "queued"
     health = _settled(handler)
+    if mode == "cold":
+        assert not service.ready
+        service._memory = memory  # A later stats request can load the store.
     assert health[field] == _invoke_get(handler, "/stats")[field] == total
     assert health["status"] == "degraded"
     assert _pressure(health)[0] is (not dead)
+
+
+def test_replaced_managed_queue_needs_a_fresh_binding(queue, tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "store_stats", lambda *args: {"current": 5})
+
+    def start():
+        memory = _store()
+        memory._fidelis_budget = server.StoreBudget(tmp_path / "store", queue)
+        return _handler(memory)
+
+    handler = start()
+    (queue / "pending.json").write_text("{}")
+    assert _settled(handler)["queued"] == 1
+    original = queue.rename(tmp_path / "original")
+    queue.mkdir()
+    for endpoint in ("/health", "/stats"):
+        report = _invoke_get(handler, endpoint)
+        assert report["queued"] is None and report["dead_letter"] is None
+    assert _pressure(_settled(handler)) == (True, -1)
+    assert _invoke_get(handler, "/capabilities")["readiness"] == "degraded"
+    # The old process recognizes its own directory when restored.
+    queue.rmdir()
+    original.rename(queue)
+    assert _settled(handler)["queued"] == 1
+    assert _settled(start())["queued"] == 1
+    # After a deliberate move, a new process can bind a new directory.
+    queue.rename(original)
+    fresh = _settled(start())
+    assert fresh["status"] == "ok" and fresh["queued"] == 0
+    assert (original / "pending.json").exists()
+
+
+def test_absent_cold_queue_is_empty_without_creation(tmp_path, monkeypatch):
+    root = tmp_path / "absent"
+    monkeypatch.setenv("FIDELIS_QUEUE_DIR", str(root))
+    holder = server.MemoryHolder({})
+    health = _settled(_handler(holder))
+    assert not holder.ready and not root.exists()
+    assert health["status"] == "ok" and (health["queued"], health["dead_letter"]) == (0, 0)
 
 
 def test_inaccessible_queue_parent(queue):
@@ -244,8 +289,8 @@ def test_move_during_inventory_is_counted_once(queue, monkeypatch):
     source.write_text("{}")
     count = server.queued_count
 
-    def count_then_retire():
-        result = count()
+    def count_then_retire(*args):
+        result = count(*args)
         if source.exists():
             source.rename(queue / "dead" / source.name)
         return result
@@ -323,7 +368,7 @@ def test_probe_can_finish_during_a_slow_inventory(queue, monkeypatch):
         else:
             start(thread)
 
-    def scan():
+    def scan(*args):
         nonlocal now
         # Finish the worker during the scan without sleeping on a real clock.
         now += 0.01

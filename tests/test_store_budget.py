@@ -1301,7 +1301,7 @@ def test_health_keeps_admission_failure_after_successful_async_read_probe(tmp_pa
     holder = server.MemoryHolder(cfg)
     handler = server.make_handler(holder, cfg)
     if queue_unreadable:
-        monkeypatch.setattr(server, "queued_count", lambda: (_ for _ in ()).throw(PermissionError("synthetic queue read denial")))
+        monkeypatch.setattr(server, "queued_count", lambda *args: (_ for _ in ()).throw(PermissionError("synthetic queue read denial")))
     _, unloaded = _get_to_handler(handler, "/health")
     assert not unloaded["read_ready"] and not unloaded["write_available"] and not holder.ready
     assert _post_to_handler(handler, "/get", {"id": "read-id"})["text"] == "Synthetic readable existing record"

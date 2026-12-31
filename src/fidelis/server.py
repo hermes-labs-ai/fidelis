@@ -1219,43 +1219,57 @@ def make_handler(memory: object, cfg: dict) -> type:
 
     def _health_inventory() -> dict:
         """Read both counters as a pair. A retirement can change either directory."""
-        def managed_queue():
-            active = memory._memory if isinstance(memory, MemoryHolder) else memory
-            budget = getattr(active, "_fidelis_budget", None)
-            return budget.queue if isinstance(budget, StoreBudget) else None
-
-        # Check and count the directory bound at admission, including while a
-        # configured symlink points elsewhere. A cold store has no binding yet.
-        binding = managed_queue()
-        root = binding if binding is not None else _queue_dir()
-        dead = root / "dead"
+        mismatch = {"queued": None, "dead_letter": None, "queue_changed": True}
         unavailable = object()
 
-        def same_queue():
-            if managed_queue() != binding:
-                return False
+        def manager():
+            active = memory._memory if isinstance(memory, MemoryHolder) else memory
+            budget = getattr(active, "_fidelis_budget", None)
+            return budget if isinstance(budget, StoreBudget) else None
+
+        def metadata(path):
+            # Path.exists() can silently suppress permission errors.
             try:
-                return binding is None or root.samefile(_queue_dir())
+                return path.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                return None
+
+        # A running store binds its queue at admission. Before that, take a
+        # single resolved path for this request, including both counters.
+        binding = manager()
+        try:
+            root = binding.queue if binding else _queue_dir().resolve()
+            original = binding.queue_identity if binding else metadata(root)
+        except (OSError, RuntimeError):
+            return mismatch
+        if binding and original is None:
+            return mismatch
+        dead = root / "dead"
+
+        def matches(path):
+            info = metadata(path)
+            if info is None:
+                return original is None
+            if S_ISLNK(info.st_mode):
+                info = path.stat()
+            return original is not None and os.path.samestat(info, original)
+
+        def same_queue():
+            try:
+                return manager() is binding and matches(root) and matches(_queue_dir())
             except OSError:
                 return False
 
         def modified(folder):
-            # Path.exists() and Path.is_file() can suppress permission errors.
-            # Only a missing directory can represent an empty inventory.
             try:
-                info = folder.stat(follow_symlinks=False)
-            except FileNotFoundError:
-                return None
+                info = metadata(folder)
             except OSError:
                 return unavailable
+            if info is None:
+                return None
             if S_ISLNK(info.st_mode):
-                if folder == dead:
-                    return unavailable
-                try:
-                    info = folder.stat()
-                except OSError:
-                    return unavailable
-            return info.st_mtime_ns
+                return unavailable
+            return info.st_dev, info.st_ino, info.st_mtime_ns
 
         def count(folder, read, stamp):
             if stamp is unavailable:
@@ -1272,7 +1286,7 @@ def make_handler(memory: object, cfg: dict) -> type:
                         # Do not report it as both pending and retired.
                         if not S_ISREG(info.st_mode) or info.st_nlink != 1 or not os.access(path, os.R_OK):
                             return None
-                return read(binding) if binding is not None else read()
+                return read(root)
             except OSError:
                 return None
 
@@ -1281,7 +1295,6 @@ def make_handler(memory: object, cfg: dict) -> type:
             dead_stamp = modified(dead)
             return pending_stamp, dead_stamp, count(dead, dead_count, dead_stamp)
 
-        mismatch = {"queued": None, "dead_letter": None, "queue_changed": True}
         if not same_queue():
             return mismatch
         before = stamp()
