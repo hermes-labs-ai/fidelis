@@ -3,6 +3,7 @@ import json
 import socket
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -47,6 +48,16 @@ def test_restart_keeps_the_queued_id(tmp_path, monkeypatch):
         assert service.get("/replay")[1]["remaining"] == 0
         assert service.post("/get", {"id": ack["id"]})[1]["text"] == text
         assert not queued.exists()
+        # Readiness probes run off the request path. Wait for the post-replay count.
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            code, health = service.get("/health")
+            if (code == 200 and health["status"] == "ok" and health["count"] == 2
+                    and not health["probe_refreshing"]):
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail("health did not report both memories after replay")
         assert service.cli("health").returncode == 0
         assert "memories: 2" in tool_text(service.mcp(("fidelis_health", {}))[0])
     assert second.poll() is not None and provider._server is None
