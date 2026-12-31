@@ -491,6 +491,11 @@ access to the original queue if a configured link changes. Stop the
 service before moving or replacing storage and restart it with the
 intended queue. Filesystems can reuse an inode after deletion.
 
+Stable support covers macOS and Ubuntu. On other platforms without
+directory descriptor APIs, the foreground service counts each folder by
+path on a best-effort basis. These two counts can reflect different
+moments during a move.
+
 Between batches of 50 files, `watch` waits briefly for a running health
 check. It pauses for an unavailable service, an unfinished check, a
 failed read or search, unavailable writes to a loaded store, an unknown

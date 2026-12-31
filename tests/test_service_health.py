@@ -50,6 +50,38 @@ def _settled(handler):
         time.sleep(0.01)
 
 
+@pytest.mark.parametrize("missing", ["O_DIRECTORY", "O_NOFOLLOW", "directory_fds"])
+def test_path_inventory_without_directory_apis(queue, monkeypatch, missing):
+    class Platform:
+        def __getattr__(self, name):
+            if name == missing:
+                raise AttributeError(name)
+            return getattr(os, name)
+
+    monkeypatch.setattr(server, "os", Platform())
+    if missing == "directory_fds":
+        monkeypatch.setattr(server, "_QUEUE_DIRECTORY_FDS", False, raising=False)
+    monkeypatch.setattr(server, "store_stats", lambda *args: {"current": 5})
+    handler = _handler(_store())
+    assert _settled(handler)["status"] == "ok"
+
+    (queue / "pending.json").write_text("{}")
+    (queue / "dead" / "retired.json").write_text("{}")
+    assert _invoke_get(handler, "/capabilities")["readiness"] == "degraded"
+    assert _invoke_get(handler, "/live")["status"] == "alive"
+    for report in (_settled(handler), _invoke_get(handler, "/stats")):
+        assert (report["queued"], report["dead_letter"]) == (1, 1)
+
+    for name, expected in (("queued_count", (None, 1)), ("dead_count", (1, None))):
+        with patch.object(server, name, side_effect=PermissionError("private path")) as count:
+            health = _settled(handler)
+            assert health["write_available"] is False and _pressure(health)[0]
+            for report in (health, _invoke_get(handler, "/stats")):
+                assert (report["queued"], report["dead_letter"]) == expected
+                assert "private path" not in json.dumps(report)
+            count.assert_called_with()
+
+
 @pytest.mark.parametrize("loaded", [False, True])
 @pytest.mark.parametrize("pending, dead", [(0, 0), (1, 0), (0, 1), (2, 2)])
 def test_readiness_does_not_expose_the_source(queue, loaded, pending, dead):

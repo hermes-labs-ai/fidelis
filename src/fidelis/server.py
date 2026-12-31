@@ -143,6 +143,11 @@ from fidelis.temporal_recall import carry_payload, overfetch, parse_as_of, tempo
 
 logger = logging.getLogger("cogito.server")
 
+_QUEUE_DIRECTORY_FDS = (
+    os.listdir in os.supports_fd
+    and {os.open, os.access, os.stat} <= os.supports_dir_fd
+    and os.stat in os.supports_follow_symlinks
+)
 
 
 def _hit_id(hit) -> dict:
@@ -1219,6 +1224,15 @@ def make_handler(memory: object, cfg: dict) -> type:
 
     def _health_inventory() -> dict:
         """Read both counters as a pair. A retirement can change either directory."""
+        if not _QUEUE_DIRECTORY_FDS or not hasattr(os, "O_DIRECTORY") or not hasattr(os, "O_NOFOLLOW"):
+            # Best-effort compatibility counts only where descriptor APIs are
+            # absent. Never fall back after a failed descriptor-based check.
+            try:
+                dead = dead_count()
+            except OSError:
+                dead = None
+            return {"queued": _health_queue_count(), "dead_letter": dead}
+
         mismatch = {"queued": None, "dead_letter": None, "queue_changed": True}
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
