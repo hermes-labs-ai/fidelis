@@ -472,6 +472,24 @@ The MCP tool `fidelis_health` reads one health snapshot without polling,
 then requests statistics. It keeps queue counts from the snapshot, uses
 statistics for missing fields and shows unavailable counts as unknown.
 
+**Unreleased service behavior.** `GET /health` and `GET /capabilities`
+report degraded readiness while accepted notes are waiting or set aside.
+Read `problems` in the health response for the reasons. A cold store
+can still load on first use. `GET /live` checks the process separately.
+
+Both `GET /health` and `GET /stats` report `queued` and `dead_letter`.
+An unknown count is `null`. Check directory permissions or retry while
+the queue is changing. Keep retained records in the queue's `dead`
+directory until you have checked their IDs against the original store.
+
+Between batches of 50 files, `watch` pauses for an unavailable service,
+an unfinished check, an unknown queue count or at least 200 waiting
+notes. Older services also trigger a pause on any degraded status.
+A retained dead letter by itself does not pause imports when the service
+reports detailed health. If pressure persists after five seconds the
+scan stops early. `watch --once` still exits 0 after the scan. Check the
+reported ingestion count before assuming every file was imported.
+
 **ChatGPT** [connects to remote MCP servers](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt).
 The stdio command cannot be pasted into a server URL field. Keep the
 Fidelis HTTP service local. Its API does not provide a remote MCP endpoint.

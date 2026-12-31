@@ -1,0 +1,236 @@
+"""Queue availability is part of readiness, independent of replay policy."""
+import io
+import json
+import os
+import time
+from unittest.mock import MagicMock, Mock, patch
+
+import pytest
+
+from fidelis import server, watch_cmd
+from tests.loopback_service import isolated_service, tool_text
+from tests.test_liveness_endpoint import _handler, _invoke_get
+
+NOTE = "The kestrel gateway signs manifests with a cobalt key."
+DEAD = "1 accepted note could not be saved completely"
+
+
+def _pressure(health):
+    response = io.BytesIO(json.dumps(health).encode())
+    with patch("urllib.request.urlopen", return_value=response):
+        return watch_cmd._server_pressure()
+
+
+@pytest.fixture
+def queue(tmp_path, monkeypatch):
+    root = tmp_path / "queue"
+    monkeypatch.setenv("FIDELIS_QUEUE_DIR", str(root))
+    (root / "dead").mkdir(parents=True)
+    return root
+
+
+def _store():
+    memory = MagicMock()
+    memory.vector_store.collection.count.return_value = 5
+    memory.vector_store.search.return_value = []
+    memory.embedding_model.embed.return_value = [0.0]
+    return memory
+
+
+def _settled(handler):
+    deadline = time.monotonic() + 3
+    while True:
+        health = _invoke_get(handler, "/health")
+        if not health.get("probe_refreshing"):
+            return health
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+
+
+@pytest.mark.parametrize("loaded", [False, True])
+@pytest.mark.parametrize("pending, dead", [(0, 0), (1, 0), (0, 1), (2, 2)])
+def test_readiness_does_not_expose_the_source(queue, loaded, pending, dead):
+    for folder, count in ((queue, pending), (queue / "dead", dead)):
+        for n in range(count):
+            (folder / f"{n}.json").write_text(json.dumps({"id": str(n), "text": NOTE, "user_id": "agent"}))
+    holder = server.MemoryHolder({})
+    if loaded:
+        holder._memory = _store()
+    else:
+        holder.get = Mock(side_effect=AssertionError("unexpected lazy store load"))
+    handler = _handler(holder)
+    readiness = "degraded" if pending or dead else "ok"
+    health = _settled(handler)
+    assert health["status"] == readiness
+    assert health["store_loaded"] == loaded
+    assert health["count"] == (5 if loaded else -1)
+    assert (health["queued"], health["dead_letter"]) == (pending, dead)
+    assert bool(health["problems"]) == bool(pending or dead)
+    assert bool(health.get("dead_letter_note")) == bool(dead)
+    assert "cobalt" not in json.dumps(health)
+    assert _invoke_get(handler, "/capabilities")["readiness"] == readiness
+    assert _invoke_get(handler, "/live")["status"] == "alive"
+    if loaded:
+        assert health["capabilities"]["readiness"] == readiness
+    else:
+        holder.get.assert_not_called()
+
+
+def test_held_admission_is_not_ready(queue):
+    holder = server.MemoryHolder({})
+    holder._memory = _store()
+    holder._memory._fidelis_budget = server.UnavailableBudget()
+    handler = _handler(holder)
+    health = _settled(handler)
+    assert health["write_available"] is False and _pressure(health)[0]
+    assert health["status"] == _invoke_get(handler, "/capabilities")["readiness"] == "degraded"
+    assert "cannot accept" in " ".join(health["problems"])
+
+
+def test_move_during_inventory_is_counted_once(queue, monkeypatch):
+    source = queue / "note.json"
+    source.write_text("{}")
+    count = server.queued_count
+
+    def count_then_retire():
+        result = count()
+        if source.exists():
+            source.rename(queue / "dead" / source.name)
+        return result
+
+    monkeypatch.setattr(server, "queued_count", count_then_retire)
+    health = _settled(_handler(_store()))
+    assert (health["queued"], health["dead_letter"]) == (0, 1)
+
+
+def test_continuous_change_returns_unknown_counts(queue, monkeypatch):
+    calls = Mock(side_effect=range(100))
+    monkeypatch.setattr(server, "dead_count", calls)
+    health = _invoke_get(_handler(_store()), "/health")
+    assert calls.call_count <= 5
+    assert health["queued"] is None and health["inventory_changing"]
+    assert health["status"] == "degraded" and _pressure(health) == (True, -1)
+
+
+@pytest.mark.parametrize("failed, field", [("queued_count", "queued"), ("dead_count", "dead_letter")])
+def test_missing_inventory_is_not_reported_as_zero(queue, monkeypatch, failed, field):
+    monkeypatch.setattr(server, failed, Mock(side_effect=PermissionError("sensitive path")))
+    monkeypatch.setattr(server, "store_stats", lambda *args: {"current": 5})
+    handler = _handler(_store())
+    health = _settled(handler)
+    assert health[field] is None and health["status"] == "degraded"
+    assert health["write_available"] is False and _pressure(health)[0]
+    assert "sensitive path" not in json.dumps(health)
+    assert _invoke_get(handler, "/stats")[field] is None
+    assert _invoke_get(handler, "/live")["status"] == "alive"
+
+
+@pytest.mark.parametrize("change, expected", [
+    (dict(problems=[DEAD]), (False, 0)),
+    (dict(problems=[DEAD], search_error="Ollama is unreachable"), (True, 0)),
+    (dict(queued=None), (True, -1)),
+    (dict(count=-1), (True, 0)),
+    (dict(dead_letter=None), (True, 0)),
+    (dict(store_loaded=False, write_available=False, status="ok", dead_letter=0), (False, 0)),
+    (dict(queued=199, dead_letter=1, problems=[DEAD]), (False, 199)),
+    (dict(queued=200, dead_letter=1, problems=[DEAD]), (True, 200)),
+    (dict(probe_refreshing=True, dead_letter=1, problems=[DEAD]), (True, 0)),
+    (dict(write_available=False, dead_letter=1, problems=[DEAD]), (True, 0)),
+    (dict(status="unavailable", problems=[DEAD]), (True, 0)),
+    (dict(dead_letter=0, problems=["Unexpected failure"]), (True, 0)),
+    (dict(queued=False), (True, -1)),
+])
+def test_import_pressure(change, expected):
+    health = dict(version="candidate", status="degraded", count=0, queued=0,
+                  store_loaded=True, write_available=True, problems=[])
+    assert _pressure({**health, **change}) == expected
+
+
+def test_old_service_keeps_degraded_pressure():
+    assert _pressure({"status": "degraded", "queued": 2}) == (True, 2)
+    assert _pressure({"status": "ok", "queued": 2}) == (False, 2)
+
+
+def test_dead_letter_only_does_not_block_next_batch(queue, monkeypatch):
+    (queue / "dead" / "retained.json").write_text("{}")
+    health = _settled(_handler(_store()))
+    assert health["status"] == "degraded" and health["dead_letter"] == 1
+    pressure = [_pressure(health), _pressure({**health, "search_error": "search_failing"})]
+    monkeypatch.setattr(watch_cmd, "_server_pressure", lambda: observed)
+    monkeypatch.setattr(watch_cmd, "_file_hash", lambda path: "content")
+    monkeypatch.setattr(watch_cmd, "_ingest_file", lambda *args: (True, 1))
+    paths = [queue / f"{i}.md" for i in range(watch_cmd.INGEST_BATCH_SIZE + 1)]
+    with patch.object(watch_cmd.time, "sleep") as pause:
+        for blocked, observed in enumerate(pressure):
+            ingested, _ = watch_cmd._ingest_with_backpressure(paths, {}, False, 10000)
+            assert ingested == len(paths) - int(blocked)
+            assert pause.call_count == int(blocked)
+
+
+def _health(api):
+    code, body = api.get("/health")
+    assert code == 200
+    return body
+
+
+def _check_clients(api, expected):
+    for name in ("health", "doctor"):
+        result = api.cli(name)
+        assert result.returncode == 1 and "is ready" not in result.stdout
+        assert expected in (result.stderr if name == "doctor" else result.stdout)
+
+
+def test_dead_letter_reaches_all_clients(tmp_path):
+    with isolated_service(tmp_path) as (api, _):
+        assert api.post("/store", {"text": "An ordinary note."})[0] == 200
+        dead = api.queue / "dead"
+        dead.mkdir(exist_ok=True)
+        (dead / "retained.json").write_text(json.dumps({"id": "held", "text": NOTE, "user_id": "agent"}))
+        health = _health(api)
+        assert health["status"] == "degraded" and health["dead_letter"] == 1
+        assert DEAD in health["dead_letter_note"] and "cobalt" not in json.dumps(health)
+        assert api.get("/stats")[1]["dead_letter"] == 1
+        assert api.get("/capabilities")[1]["readiness"] == "degraded"
+        _check_clients(api, DEAD)
+        report = tool_text(api.mcp(("fidelis_health", {}))[0])
+        assert DEAD in report and "dead_letter: 1" in report and "cobalt" not in report
+
+
+def test_failed_store_pauses_import(tmp_path):
+    with isolated_service(tmp_path, start=False) as (api, _):
+        api.store.mkdir(parents=True, exist_ok=True)
+        (api.store / "chroma.sqlite3").write_bytes(b"this is not a database" * 100)
+        api.start()
+        api.post("/query", {"text": NOTE})
+        health = _health(api)
+        assert health["status"] == "degraded"
+        assert "store could not be opened" in " ".join(health["problems"])
+        assert api.get("/capabilities")[1]["readiness"] == "degraded"
+    assert _pressure(health)[0] is True
+
+
+@pytest.mark.parametrize("mode", [0, 0o400])
+def test_unreadable_dead_letters_degrade_health(tmp_path, mode):
+    with isolated_service(tmp_path) as (api, _):
+        assert api.post("/store", {"text": "Warm the store first."})[0] == 200
+        dead = api.queue / "dead"
+        dead.mkdir(parents=True)
+        if mode:
+            (dead / "1-note.json").write_text("{}")
+        dead.chmod(mode)
+        try:
+            if os.access(dead, os.R_OK | os.X_OK):
+                pytest.skip("process can still read and search the directory")
+            health = _health(api)
+            assert health["status"] == "degraded" and health["dead_letter"] is None
+            assert "could not be saved" in " ".join(health["problems"])
+            _check_clients(api, "cannot be read")
+        finally:
+            dead.chmod(0o700)
+        if mode:
+            assert _health(api)["dead_letter"] == 1
+        else:
+            deadline = time.monotonic() + 5
+            while _health(api)["status"] != "ok":
+                assert time.monotonic() < deadline
+                time.sleep(0.05)

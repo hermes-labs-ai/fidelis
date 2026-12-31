@@ -83,12 +83,14 @@ from fidelis.degrade import (
     _queue_dir,
     configure_temporal,
     dead_count,
+    dead_letter_note,
     queued_count,
     reconcile_temporal_index,
     replay_queue,
     safe_add,
     temporal_enabled,
     temporal_index,
+    waiting_note,
 )
 from fidelis.embedding_windows import configure_ollama_embeddings
 from fidelis.evidence_status import (
@@ -1210,6 +1212,90 @@ def make_handler(memory: object, cfg: dict) -> type:
         except OSError:
             return None
 
+    def _health_inventory() -> dict:
+        """Read both counters as a pair. A retirement can change either directory."""
+        root = _queue_dir()
+        dead = root / "dead"
+
+        def modified(folder):
+            try:
+                return folder.stat().st_mtime_ns
+            except OSError:
+                return None
+
+        def count(folder, read):
+            # A folder may be listable but not searchable. In that case
+            # Path.is_file() can silently return False for every item.
+            try:
+                if folder.is_symlink() and (folder == dead or not folder.exists()):
+                    return None
+                if folder.exists() and not os.access(folder, os.R_OK | os.X_OK):
+                    return None
+                return read()
+            except OSError:
+                return None
+
+        def stamp():
+            return modified(root), modified(dead), count(dead, dead_count)
+
+        before = stamp()
+        for _ in range(3):
+            queued = count(root, queued_count)
+            after = stamp()
+            if before == after:
+                return {"queued": queued, "dead_letter": after[2]}
+            before = after
+        return {"queued": None, "dead_letter": None, "inventory_changing": True}
+
+    def _readiness() -> dict:
+        """Share readiness between health and capabilities without booting a cold store."""
+        state = _health_inventory()
+        problems = []
+        holder = isinstance(memory, MemoryHolder)
+        if holder:
+            state.update(store_loaded=memory.ready, write_available=memory.write_available)
+        if holder and not state["store_loaded"]:
+            state.update(status="ok", read_ready=False, count=-1)
+            if memory.last_error is not None:
+                state["search_error"] = "The store could not be opened. Check the server's log."
+                problems.append(state["search_error"])
+        else:
+            status, count, search_ok, error, age, refreshing = _runtime_health()
+            state.update(status=status, count=count, probe_age_s=age, probe_refreshing=refreshing)
+            if holder:
+                state["read_ready"] = count >= 0 and search_ok
+                if not state["write_available"]:
+                    problems.append("The store cannot accept notes right now. Check the server's log.")
+            if count < 0 and not refreshing:
+                problems.append("The store could not count saved notes. Check the server's log.")
+            if not search_ok:
+                state["search_error"] = error
+                if error != "initializing":
+                    problems.append({
+                        "refresh_start_failed": "The health check failed to start. Check the server's log.",
+                        "canonical_embedding_incompatible": "Vector search requires the original embedding model.",
+                    }.get(error, "A test search failed. Check Ollama and the server's log."))
+
+        queued, dead = state["queued"], state["dead_letter"]
+        if state.get("inventory_changing"):
+            problems.append("The queue is changing. Check again shortly for a count.")
+        else:
+            if None in (queued, dead):
+                state["write_available"] = False
+            if queued is None:
+                problems.append("The queue directory cannot be read.")
+            elif queued:
+                problems.append(waiting_note(queued))
+            if dead is None:
+                problems.append("Notes that could not be saved cannot be read. Check access to the queue's dead folder.")
+            elif dead:
+                state["dead_letter_note"] = dead_letter_note(dead)
+                problems.append(state["dead_letter_note"])
+        state["problems"] = problems
+        if problems:
+            state["status"] = "degraded"
+        return state
+
     class Handler(BaseHTTPRequestHandler):
         prime_health = staticmethod(_prime_health)
         invalidate_health_cache = staticmethod(_invalidate_health_cache)
@@ -1243,18 +1329,7 @@ def make_handler(memory: object, cfg: dict) -> type:
 
         def do_GET(self):
             if isinstance(memory, MemoryHolder) and not memory.ready:
-                if self.path == "/health":
-                    self._json({
-                        "status": "degraded" if memory.last_error else "ok",
-                        "count": -1, "queued": _health_queue_count(),
-                        "index_lag": None,
-                        "version": __version__, "store_loaded": False,
-                        "read_ready": False, "write_available": False,
-                        "calibrated": bool(cfg.get("vocab_map")),
-                        "snapshot": _snapshot_path(cfg).exists(),
-                    })
-                    return
-                if self.path not in ("/live", "/snapshot", "/capabilities"):
+                if self.path not in ("/live", "/snapshot", "/capabilities", "/health"):
                     try:
                         memory.get()
                     except Exception:
@@ -1273,44 +1348,22 @@ def make_handler(memory: object, cfg: dict) -> type:
                         "version": __version__,
                     })
                 elif self.path == "/health":
-                    # Read count directly from chroma. Previous code used
-                    # get_all with top_k=10000 which (a) silently capped the
-                    # reported count at 10000 and (b) hammered Ollama on
-                    # every probe. mem0 2.0's ChromaDB wrapper exposes the
-                    # underlying chromadb.Collection as `.collection`; its
-                    # `.count()` is O(1).
-                    status, count, search_ok, search_err, probe_age, refreshing = _runtime_health()
-                    snap_path = _snapshot_path(cfg)
-                    payload = {
-                        "status": status,
-                        "count": count,
-                        "queued": _health_queue_count(),
-                        "index_lag": _cached_index_lag(),
-                        "probe_age_s": probe_age,
-                        "probe_refreshing": refreshing,
-                        "version": __version__,
-                        "cogito_hermeneutics": {
+                    payload = _readiness()
+                    payload.update(
+                        version=__version__,
+                        calibrated=bool(cfg.get("vocab_map")),
+                        snapshot=_snapshot_path(cfg).exists(),
+                        index_lag=None,
+                    )
+                    if payload.get("store_loaded") is not False:
+                        payload["index_lag"] = _cached_index_lag()
+                        payload["cogito_hermeneutics"] = {
                             "name": HERMENEUTICS_ENGINE,
                             "version": HERMENEUTICS_VERSION,
                             "active": True,
                             "feature_flags": QualityFlags.from_environment().to_dict(),
-                        },
-                        "calibrated": bool(cfg.get("vocab_map")),
-                        "snapshot": snap_path.exists(),
-                    }
-                    if isinstance(memory, MemoryHolder):
-                        payload["store_loaded"] = memory.ready
-                        payload["read_ready"] = memory.ready and count >= 0 and search_ok
-                        payload["write_available"] = memory.write_available
-                        if not memory.write_available:
-                            payload["status"] = "degraded"
-                    if payload["queued"] is None:
-                        payload["status"] = "degraded"
-                    payload["capabilities"] = _runtime_capabilities(
-                        str(payload["status"])
-                    )
-                    if not search_ok:
-                        payload["search_error"] = search_err
+                        }
+                        payload["capabilities"] = _runtime_capabilities(payload["status"])
                     self._json(payload)
                 elif self.path == "/seed-destination":
                     active = memory.get_for_write() if isinstance(memory, MemoryHolder) else memory
@@ -1323,8 +1376,7 @@ def make_handler(memory: object, cfg: dict) -> type:
                             "user_id": user_id,
                         })
                 elif self.path == "/capabilities":
-                    readiness, _, _, _, _, _ = _runtime_health()
-                    self._json(_runtime_capabilities(readiness))
+                    self._json(_runtime_capabilities(_readiness()["status"]))
                 elif self.path == "/snapshot":
                     text = _read_snapshot(cfg)
                     if text is None:
@@ -1345,8 +1397,7 @@ def make_handler(memory: object, cfg: dict) -> type:
                     # count/search and must never be slowed down or risk a
                     # regression from stats logic sharing its code path.
                     stats = store_stats(memory, temporal_index())  # type: ignore
-                    stats["queued"] = queued_count()
-                    stats["dead_letter"] = dead_count()
+                    stats.update(_health_inventory())
                     self._json(stats)
                 else:
                     self._json({"error": "not found"}, 404)
