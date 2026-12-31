@@ -187,6 +187,38 @@ def test_inventory_cannot_switch_queues_temporarily(queue, tmp_path, monkeypatch
     assert _pressure(health)[0] is (not dead)
 
 
+@pytest.mark.parametrize("dead", [False, True])
+def test_temporary_directory_swap_cannot_clear_inventory(queue, tmp_path, monkeypatch, dead):
+    memory = _store()
+    memory._fidelis_budget = server.StoreBudget(tmp_path / "store", queue)
+    service = _handler(memory)
+    folder = queue / "dead" if dead else queue
+    total = 1 if dead else watch_cmd.HEALTH_QUEUE_PAUSE
+    for index in range(total):
+        (folder / f"{index}.json").write_text("{}")
+    name = "dead_count" if dead else "queued_count"
+    count = getattr(server, name)
+    observed = []
+
+    def during_count(*args):
+        original = folder.rename(tmp_path / "original")
+        folder.mkdir()
+        try:
+            value = count(*args)
+            observed.append(value)
+            return value
+        finally:
+            folder.rmdir()
+            original.rename(folder)
+
+    monkeypatch.setattr(server, name, during_count)
+    health = _settled(service)
+    assert observed and set(observed) == {total}
+    assert health["status"] == "degraded"
+    assert health["dead_letter" if dead else "queued"] in (None, total)
+    assert _pressure(health)[0] or dead
+
+
 def test_replaced_managed_queue_needs_a_fresh_binding(queue, tmp_path, monkeypatch):
     monkeypatch.setattr(server, "store_stats", lambda *args: {"current": 5})
 

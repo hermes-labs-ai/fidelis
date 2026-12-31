@@ -55,7 +55,7 @@ import os
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from stat import S_ISLNK, S_ISREG
+from stat import S_ISLNK
 
 from fidelis import __version__
 from fidelis.browse import get_record, recent_records, store_stats
@@ -1220,7 +1220,7 @@ def make_handler(memory: object, cfg: dict) -> type:
     def _health_inventory() -> dict:
         """Read both counters as a pair. A retirement can change either directory."""
         mismatch = {"queued": None, "dead_letter": None, "queue_changed": True}
-        unavailable = object()
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
         def manager():
             active = memory._memory if isinstance(memory, MemoryHolder) else memory
@@ -1244,7 +1244,6 @@ def make_handler(memory: object, cfg: dict) -> type:
             return mismatch
         if binding and original is None:
             return mismatch
-        dead = root / "dead"
 
         def matches(path):
             info = metadata(path)
@@ -1260,53 +1259,53 @@ def make_handler(memory: object, cfg: dict) -> type:
             except OSError:
                 return False
 
-        def modified(folder):
-            try:
-                info = metadata(folder)
-            except OSError:
-                return unavailable
-            if info is None:
-                return None
-            if S_ISLNK(info.st_mode):
-                return unavailable
-            return info.st_dev, info.st_ino, info.st_mtime_ns
+        def stamp(fd):
+            info = os.fstat(fd)
+            return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns
 
-        def count(folder, read, stamp):
-            if stamp is unavailable:
-                return None
+        def inventory_stamp(fd):
+            pending = stamp(fd)
             try:
-                if stamp is not None:
-                    if not os.access(folder, os.R_OK | os.X_OK):
-                        return None
-                    for path in folder.iterdir():
-                        if path.suffix != ".json":
-                            continue
-                        info = path.lstat()
-                        # A linked file may still be moving between folders.
-                        # Do not report it as both pending and retired.
-                        if not S_ISREG(info.st_mode) or info.st_nlink != 1 or not os.access(path, os.R_OK):
-                            return None
-                return read(root)
+                child = os.open("dead", flags, dir_fd=fd)
+            except FileNotFoundError:
+                return pending, None, 0
             except OSError:
-                return None
-
-        def stamp():
-            pending_stamp = modified(root)
-            dead_stamp = modified(dead)
-            return pending_stamp, dead_stamp, count(dead, dead_count, dead_stamp)
+                return pending, None, None
+            try:
+                return pending, stamp(child), dead_count(child)
+            except OSError:
+                return pending, None, None
+            finally:
+                os.close(child)
 
         if not same_queue():
             return mismatch
-        before = stamp()
-        for _ in range(3):
-            queued = count(root, queued_count, before[0])
-            after = stamp()
-            if not same_queue():
+        if original is None:
+            return {"queued": 0, "dead_letter": 0}
+        try:
+            fd = os.open(root, flags)
+        except OSError:
+            return mismatch
+        try:
+            if not os.path.samestat(os.fstat(fd), original):
                 return mismatch
-            if before == after:
-                return {"queued": queued, "dead_letter": after[2]}
-            before = after
-        return {"queued": None, "dead_letter": None, "inventory_changing": True}
+            before = inventory_stamp(fd)
+            for _ in range(3):
+                try:
+                    queued = queued_count(fd)
+                except OSError:
+                    queued = None
+                after = inventory_stamp(fd)
+                if not same_queue():
+                    return mismatch
+                if before == after:
+                    return {"queued": queued, "dead_letter": after[2]}
+                before = after
+            return {"queued": None, "dead_letter": None, "inventory_changing": True}
+        except OSError:
+            return mismatch
+        finally:
+            os.close(fd)
 
     def _readiness() -> dict:
         """Share readiness between health and capabilities without booting a cold store."""

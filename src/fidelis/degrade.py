@@ -18,6 +18,7 @@ import uuid
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
+from stat import S_ISREG
 
 from fidelis import write_gate
 from fidelis.budget import (
@@ -380,12 +381,33 @@ def _count_notes(folder: Path) -> int:
         return 0
 
 
-def queued_count(queue_dir: Path | None = None) -> int:
-    return _count_notes(queue_dir if queue_dir is not None else _queue_dir())
+def _inventory_sources(directory_fd: int):
+    """Inspect one open queue directory without following moved paths."""
+    if not os.access(".", os.R_OK | os.X_OK, dir_fd=directory_fd):
+        raise PermissionError("queue cannot be listed and searched")
+    for name in os.listdir(directory_fd):
+        if Path(name).suffix != ".json":
+            continue
+        info = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+        # A linked file may be moving between folders. Its two names
+        # cannot establish that a note is both pending and retired.
+        if not S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise OSError("uncertain queue source")
+        if not os.access(name, os.R_OK, dir_fd=directory_fd):
+            raise PermissionError("queue source cannot be read")
+        yield name
 
 
-def dead_count(queue_dir: Path | None = None) -> int:
-    return _count_notes(queue_dir / "dead" if queue_dir is not None else _dead_dir())
+def queued_count(directory_fd: int | None = None) -> int:
+    if directory_fd is not None:
+        return sum(1 for _ in _inventory_sources(directory_fd))
+    return _count_notes(_queue_dir())
+
+
+def dead_count(directory_fd: int | None = None) -> int:
+    if directory_fd is not None:
+        return sum(1 for _ in _inventory_sources(directory_fd))
+    return _count_notes(_dead_dir())
 
 
 QUEUE_LOCATION = "FIDELIS_QUEUE_DIR (default ~/.cogito/queue)"
