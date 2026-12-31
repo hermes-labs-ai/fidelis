@@ -181,3 +181,33 @@ def test_a_waiting_note_is_tried_even_if_only_the_short_check_fails(tmp_path):
         time.sleep(20)  # The service has noticed the outage.
         ollama.refuse = lambda texts: texts == ["ok"]
         _wait(lambda: not _queued(service))
+
+
+def test_dead_letters_that_can_be_listed_but_not_read_are_a_problem(tmp_path):
+    with isolated_service(tmp_path) as (service, _):
+        assert service.post("/store", {"text": NOTE})[0] == 200
+        dead = service.queue / "dead"
+        dead.mkdir(parents=True)
+        (dead / "1-note.json").write_text("{}")
+        dead.chmod(0o400)
+        try:
+            health = _health(service)
+            assert health["status"] == "degraded" and health["dead_letter"] is None
+            for command in ("health", "doctor"):
+                result = service.cli(command)
+                assert result.returncode == 1 and "cannot be read" in result.stdout + result.stderr
+        finally:
+            dead.chmod(0o700)
+        assert _health(service)["dead_letter"] == 1
+
+
+def test_health_does_not_claim_that_other_notes_can_be_saved(tmp_path):
+    with isolated_service(tmp_path) as (service, ollama):
+        assert service.post("/store", {"text": "Warm the store first."})[0] == 200
+        ollama.refuse = lambda texts: texts != ["ok"] and "health canary" not in " ".join(texts)
+        for number in range(3):
+            assert service.post("/store", {"text": f"{NOTE} {number}"})[1]["status"] == "queued"
+        for _ in range(2):
+            service.get("/replay")
+        problems = " ".join(_health(service)["problems"])
+        assert "3 accepted notes are waiting" in problems and "keep failing" not in problems

@@ -19,6 +19,7 @@ import uuid
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
+from stat import S_ISREG
 
 from fidelis import write_gate
 from fidelis.budget import (
@@ -386,7 +387,8 @@ def queued_count() -> int:
 
 def dead_count() -> int:
     try:
-        return sum(1 for path in _dead_dir().iterdir() if path.suffix == ".json" and path.is_file())
+        # Path.is_file() hides a permission error since Python 3.14.
+        return sum(1 for path in _dead_dir().iterdir() if path.suffix == ".json" and S_ISREG(path.stat().st_mode))
     except FileNotFoundError:
         return 0
 
@@ -474,7 +476,7 @@ def embedding_is_down(memory) -> bool:
 
 
 def _count_failure(rec: dict, error: str, *, charge: bool, alone: bool) -> None:
-    """``charge`` uses one of the note's retries. ``alone`` means other notes could be saved."""
+    """``charge`` uses one of the note's retries. ``alone`` means that the note itself seems at fault."""
     rec["attempts"] = int(rec.get("attempts", 0)) + charge
     rec["last_error"] = error
     if charge or alone:
@@ -543,13 +545,13 @@ def waiting_note(count: int) -> str:
 
 def failing_note(ids: list[str]) -> str:
     shown = ", ".join(ids[:3]) + (f" and {len(ids) - 3} more" if len(ids) > 3 else "")
-    return (f"{'Note' if len(ids) == 1 else 'Notes'} {shown} keeps failing while others can be saved. "
+    return (f"{'Note' if len(ids) == 1 else 'Notes'} {shown} keeps failing, although other notes were saved since. "
             "The text and the last error are in the queue directory (FIDELIS_QUEUE_DIR, default ~/.cogito/queue)."
             ).replace("keeps", "keeps" if len(ids) == 1 else "keep")
 
 
 def failing_notes(limit: int = 1000) -> list[str]:
-    """IDs of queued notes that keep failing while other notes or a check succeed."""
+    """IDs of queued notes that keep failing although another note was saved since."""
     failing = []
     try:
         for path in sorted(_queue_dir().glob("*.json"))[:limit]:
@@ -557,7 +559,7 @@ def failing_notes(limit: int = 1000) -> list[str]:
                 rec = json.loads(path.read_text())
             except (OSError, ValueError):
                 continue
-            if isinstance(rec, dict) and int(rec.get("failures", 0)) >= 2:
+            if isinstance(rec, dict) and int(rec.get("failures", 0)) >= 2 and _last_saved > float(rec.get("ts", 0)):
                 failing.append(str(rec.get("id") or path.stem))
     except OSError:
         pass

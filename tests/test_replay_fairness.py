@@ -169,11 +169,11 @@ def test_every_note_gets_a_turn_with_a_working_runner(memory, clock):
 
 
 def test_a_failing_note_rests_and_its_turn_survives_a_restart(memory, clock):
-    bad, = _queue(memory, "poison note")
+    _queue(memory, "poison note")
     memory.embedding_model.poison = "poison"
     _run(memory, clock, 7)
     assert memory.embedding_model.calls.count("poison note") == 2  # At once and a minute later.
-    assert degrade.failing_notes() == [bad]
+    assert degrade.failing_notes() == []  # Nothing else was saved, so nothing shows that others can be.
     path, = degrade._queue_dir().glob("*.json")
     assert path.stat().st_mtime == pytest.approx(clock[0] - 10)
     # Someone who asks for a replay gets one at once.
@@ -424,3 +424,13 @@ def test_a_target_saved_by_another_sweep_does_not_reject_its_correction(memory, 
     monkeypatch.setattr(degrade, "_supersedes_targets_exist", saved_just_after)
     os.utime(path, (1, 1))
     assert _sweep(memory)["dead_lettered"] == 0
+
+
+def test_a_working_check_does_not_show_that_other_notes_can_be_saved(memory):
+    """Only the short check can be embedded. Every ordinary note fails."""
+    assert degrade.safe_add(memory, "saved before", "agent", kind="store")["status"] == "stored"
+    _queue(memory, "note one", "note two", "note three")
+    memory.embedding_model.poison = "note"
+    for _ in range(4):
+        _sweep(memory)
+    assert degrade.failing_notes() == []

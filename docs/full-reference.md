@@ -548,7 +548,7 @@ each one gets a turn within 30 sweeps. Sweeps run every ten seconds while notes
 are due. A note rests for 30 seconds between tries, and for up to eight minutes when it
 keeps failing while others are saved. A timeout or a server error from
 Ollama never uses up a note's retries, so such a note stays in the queue and
-health names its ID when others can be saved. A note that Ollama rejects, or
+health names its ID when others were saved since. A note that Ollama rejects, or
 that the store cannot write, moves to the queue's `dead` folder after five attempts.
 
 If both a note and its correction were set aside, move the note back into the
