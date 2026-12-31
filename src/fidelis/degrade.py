@@ -391,17 +391,17 @@ QUEUE_LOCATION = "FIDELIS_QUEUE_DIR (default ~/.cogito/queue)"
 
 
 def dead_letter_note(count: int) -> str:
-    notes = "1 accepted note" if count == 1 else f"{count} accepted notes"
+    records = "1 record remains" if count == 1 else f"{count} records remain"
     return (
-        f"{notes} could not be saved completely and {'is' if count == 1 else 'are'} no longer retried. "
-        f"Find the text and any error in `dead` under {QUEUE_LOCATION}. "
+        f"{records} in `dead` under {QUEUE_LOCATION}. "
+        "Check the original store for notes that could not be saved completely. "
         "Let the store finish moves before archiving."
     )
 
 
 def waiting_note(count: int) -> str:
-    notes = "1 accepted note is" if count == 1 else f"{count} accepted notes are"
-    return f"{notes} waiting to be saved. Check Ollama and the original store."
+    records = "1 record remains" if count == 1 else f"{count} records remain"
+    return f"{records} in the queue. Check Ollama and the original store for unfinished writes."
 
 
 def _embed_bounded(embedding_model, text: str, **kwargs):

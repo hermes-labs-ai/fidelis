@@ -11,11 +11,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+from fidelis.diagnostics import settled_health
 
 DEFAULT_GLOB_PATTERNS = ("*.md", "*.txt")
 DEFAULT_MAX_FILES = 500
@@ -134,27 +137,37 @@ def _server_pressure() -> tuple[bool, int]:
     Queue warnings alone need not prevent writes. Keep the original
     degraded-status rule for services without the new health details.
     """
-    try:
+    def read():
         with urllib.request.urlopen(f"{_server_url()}/health", timeout=3) as resp:
-            data = json.loads(resp.read())
+            return json.loads(resp.read())
+
+    try:
+        data = settled_health(read)
         queued = data.get("queued")
         if type(queued) is not int or queued < 0:
             return True, -1
-        if queued >= HEALTH_QUEUE_PAUSE or data.get("status") not in ("ok", "degraded"):
-            return True, queued
-        if not isinstance(data.get("problems"), list):
-            return data.get("status") != "ok", queued
         dead = data.get("dead_letter", 0)
-        if data.get("probe_refreshing") or data.get("search_error") or type(dead) is not int or dead < 0:
+        if type(dead) is not int or dead < 0 or queued >= HEALTH_QUEUE_PAUSE:
+            return True, queued
+        if data.get("probe_refreshing") or data.get("search_error"):
             return True, queued
         if data.get("store_loaded") is not False:
             if data.get("write_available") is False or data.get("count", 0) < 0:
                 return True, queued
-        # Older detailed replies omitted the count of retired notes.
-        if data["status"] == "degraded" and (not data["problems"] or (
-                "dead_letter" in data and not dead and not queued)):
+        problems = data.get("problems")
+        if data.get("status") == "ok":
+            return bool(problems), queued
+        if data.get("status") != "degraded" or not isinstance(problems, list) or not problems:
             return True, queued
-        return False, queued
+        if "queue_only" in data:
+            allowed = data["queue_only"] is True and bool(queued or dead)
+        else:
+            # Early detailed replies had only a dead-letter summary, sometimes
+            # without a count. Never infer cause from a nonzero count alone.
+            allowed = len(problems) == 1 and bool(re.fullmatch(
+                r"[1-9]\d* accepted notes? could not be saved completely", problems[0]
+            ))
+        return not allowed, queued
     except (urllib.error.URLError, OSError, ValueError, TypeError, AttributeError):
         # If we can't reach health, assume pressure — don't pile on.
         return (True, -1)

@@ -473,22 +473,26 @@ then requests statistics. It keeps queue counts from the snapshot, uses
 statistics for missing fields and shows unavailable counts as unknown.
 
 **Unreleased service behavior.** `GET /health` and `GET /capabilities`
-report degraded readiness while accepted notes are waiting or set aside.
+report degraded readiness while the queue or its `dead` folder contains records.
 Read `problems` in the health response for the reasons. A cold store
 can still load on first use. `GET /live` checks the process separately.
 
 Both `GET /health` and `GET /stats` report `queued` and `dead_letter`.
-An unknown count is `null`. Check directory permissions or retry while
-the queue is changing. Keep retained records in the queue's `dead`
-directory until you have checked their IDs against the original store.
+These count records across stores sharing the queue. A record may
+remain after a successful write. Check its ID against the original store
+before archiving anything. An unknown count is `null`. Check access to
+the directories and files, including links left by unfinished moves, or
+retry while the queue is changing.
 
-Between batches of 50 files, `watch` pauses for an unavailable service,
-an unfinished check, an unknown queue count or at least 200 waiting
-notes. Older services also trigger a pause on any degraded status.
-A retained dead letter by itself does not pause imports when the service
-reports detailed health. If pressure persists after five seconds the
-scan stops early. `watch --once` still exits 0 after the scan. Check the
-reported ingestion count before assuming every file was imported.
+Between batches of 50 files, `watch` waits briefly for a running health
+check. It pauses for an unavailable service, an unfinished check, an
+unknown count or at least 200 queued records. A smaller backlog or a
+retained dead letter by itself does not pause imports. The service marks
+these warnings with `queue_only`. Older services without detailed health
+trigger a pause on any degraded status. If pressure persists on a second
+check after five seconds, the scan stops early. `watch --once` still
+exits 0 after the scan. Check the reported ingestion count before
+assuming every file was imported.
 
 **ChatGPT** [connects to remote MCP servers](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt).
 The stdio command cannot be pasted into a server URL field. Keep the

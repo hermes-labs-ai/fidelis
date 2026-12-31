@@ -16,8 +16,10 @@ DEAD = "1 accepted note could not be saved completely"
 
 
 def _pressure(health):
-    response = io.BytesIO(json.dumps(health).encode())
-    with patch("urllib.request.urlopen", return_value=response):
+    def respond(*args, **kwargs):
+        return io.BytesIO(json.dumps(health).encode())
+
+    with patch("urllib.request.urlopen", side_effect=respond), patch("time.sleep"):
         return watch_cmd._server_pressure()
 
 
@@ -67,6 +69,8 @@ def test_readiness_does_not_expose_the_source(queue, loaded, pending, dead):
     assert (health["queued"], health["dead_letter"]) == (pending, dead)
     assert bool(health["problems"]) == bool(pending or dead)
     assert bool(health.get("dead_letter_note")) == bool(dead)
+    assert health["queue_only"] is bool(pending or dead)
+    assert _pressure(health) == (False, pending)
     assert "cobalt" not in json.dumps(health)
     assert _invoke_get(handler, "/capabilities")["readiness"] == readiness
     assert _invoke_get(handler, "/live")["status"] == "alive"
@@ -74,6 +78,45 @@ def test_readiness_does_not_expose_the_source(queue, loaded, pending, dead):
         assert health["capabilities"]["readiness"] == readiness
     else:
         holder.get.assert_not_called()
+
+
+@pytest.mark.parametrize("folder, field", [("", "queued"), ("dead", "dead_letter")])
+@pytest.mark.parametrize("kind", ["directory", "symlink", "unreadable"])
+def test_inaccessible_record_blocks_writes(queue, folder, field, kind):
+    source = queue / folder / "sensitive.json"
+    if kind == "directory":
+        source.mkdir()
+    elif kind == "symlink":
+        source.symlink_to("missing")
+    else:
+        source.write_text("{}")
+        source.chmod(0)
+        if os.access(source, os.R_OK):
+            pytest.skip("process can still read the record")
+    holder = server.MemoryHolder({})
+    holder._memory = _store()
+    handler = _handler(holder)
+    health = _settled(handler)
+    assert health[field] is None and health["write_available"] is False
+    assert health["status"] == _invoke_get(handler, "/capabilities")["readiness"] == "degraded"
+    assert "sensitive" not in json.dumps(health)
+    assert _pressure(health)[0] and not health["queue_only"]
+
+
+def test_unfinished_retirement_does_not_report_conflicting_states(queue):
+    source = queue / "source.json"
+    source.write_text(json.dumps({"id": "accepted", "text": NOTE, "user_id": "agent"}))
+    retired = queue / "dead" / source.name
+    retired.hardlink_to(source)
+    handler = _handler(_store())
+    interrupted = _settled(handler)
+    assert interrupted["status"] == "degraded" and _pressure(interrupted)[0]
+    assert interrupted["queued"] is None and interrupted["dead_letter"] is None
+    assert "waiting to be saved" not in " ".join(interrupted["problems"])
+    source.unlink()
+    settled = _settled(handler)
+    assert (settled["queued"], settled["dead_letter"]) == (0, 1)
+    assert not _pressure(settled)[0]
 
 
 def test_held_admission_is_not_ready(queue):
@@ -138,6 +181,9 @@ def test_missing_inventory_is_not_reported_as_zero(queue, monkeypatch, failed, f
     (dict(write_available=False, dead_letter=1, problems=[DEAD]), (True, 0)),
     (dict(status="unavailable", problems=[DEAD]), (True, 0)),
     (dict(dead_letter=0, problems=["Unexpected failure"]), (True, 0)),
+    (dict(queued=1, dead_letter=0, problems=["Unexpected failure"]), (True, 1)),
+    (dict(dead_letter=1, problems=[DEAD, "Unexpected failure"]), (True, 0)),
+    (dict(dead_letter=1, problems=[DEAD], queue_only=False), (True, 0)),
     (dict(queued=False), (True, -1)),
 ])
 def test_import_pressure(change, expected):
@@ -149,6 +195,26 @@ def test_import_pressure(change, expected):
 def test_old_service_keeps_degraded_pressure():
     assert _pressure({"status": "degraded", "queued": 2}) == (True, 2)
     assert _pressure({"status": "ok", "queued": 2}) == (False, 2)
+    assert _pressure({"status": "ok", "queued": 2, "probe_refreshing": True}) == (True, 2)
+
+
+def test_watcher_observes_completed_short_probe(monkeypatch):
+    elapsed = 0.0
+
+    def advance(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+
+    def respond(*args, **kwargs):
+        # A completed 10 ms check expires after another 200 ms.
+        busy = not (0.01 <= elapsed < 0.21)
+        data = dict(queued=0, status="degraded" if busy else "ok", probe_refreshing=busy)
+        return io.BytesIO(json.dumps(data).encode())
+
+    monkeypatch.setattr("time.sleep", advance)
+    monkeypatch.setattr("urllib.request.urlopen", respond)
+    assert watch_cmd._server_pressure() == (False, 0)
+    assert 0.01 <= elapsed < 0.21
 
 
 def test_dead_letter_only_does_not_block_next_batch(queue, monkeypatch):
@@ -188,12 +254,27 @@ def test_dead_letter_reaches_all_clients(tmp_path):
         (dead / "retained.json").write_text(json.dumps({"id": "held", "text": NOTE, "user_id": "agent"}))
         health = _health(api)
         assert health["status"] == "degraded" and health["dead_letter"] == 1
-        assert DEAD in health["dead_letter_note"] and "cobalt" not in json.dumps(health)
+        message = health["dead_letter_note"]
+        assert "could not be saved" in message and "cobalt" not in json.dumps(health)
         assert api.get("/stats")[1]["dead_letter"] == 1
         assert api.get("/capabilities")[1]["readiness"] == "degraded"
-        _check_clients(api, DEAD)
+        _check_clients(api, "could not be saved")
         report = tool_text(api.mcp(("fidelis_health", {}))[0])
-        assert DEAD in report and "dead_letter: 1" in report and "cobalt" not in report
+        assert "could not be saved" in report and "dead_letter: 1" in report and "cobalt" not in report
+
+
+def test_unknown_record_reaches_health_and_doctor(tmp_path):
+    with isolated_service(tmp_path) as (api, _):
+        assert api.post("/store", {"text": "Warm the store first."})[0] == 200
+        for folder, field in (("", "queued"), ("dead", "dead_letter")):
+            entry = api.queue / folder / "incomplete.json"
+            entry.mkdir(parents=True)
+            try:
+                health = _health(api)
+                assert health[field] is None and _pressure(health)[0]
+                _check_clients(api, "cannot be read")
+            finally:
+                entry.rmdir()
 
 
 def test_failed_store_pauses_import(tmp_path):

@@ -55,6 +55,7 @@ import os
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from stat import S_ISREG
 
 from fidelis import __version__
 from fidelis.browse import get_record, recent_records, store_stats
@@ -1229,8 +1230,17 @@ def make_handler(memory: object, cfg: dict) -> type:
             try:
                 if folder.is_symlink() and (folder == dead or not folder.exists()):
                     return None
-                if folder.exists() and not os.access(folder, os.R_OK | os.X_OK):
-                    return None
+                if folder.exists():
+                    if not os.access(folder, os.R_OK | os.X_OK):
+                        return None
+                    for path in folder.iterdir():
+                        if path.suffix != ".json":
+                            continue
+                        info = path.lstat()
+                        # A linked file may still be moving between folders.
+                        # Do not report it as both pending and retired.
+                        if not S_ISREG(info.st_mode) or info.st_nlink != 1 or not os.access(path, os.R_OK):
+                            return None
                 return read()
             except OSError:
                 return None
@@ -1277,17 +1287,24 @@ def make_handler(memory: object, cfg: dict) -> type:
                     }.get(error, "A test search failed. Check Ollama and the server's log."))
 
         queued, dead = state["queued"], state["dead_letter"]
+        state["queue_only"] = (
+            state["status"] == "ok" and not problems
+            and None not in (queued, dead) and bool(queued or dead)
+        )
         if state.get("inventory_changing"):
             problems.append("The queue is changing. Check again shortly for a count.")
         else:
             if None in (queued, dead):
                 state["write_available"] = False
             if queued is None:
-                problems.append("The queue directory cannot be read.")
+                problems.append("The queue cannot be read reliably. Check permissions and unfinished moves.")
             elif queued:
                 problems.append(waiting_note(queued))
             if dead is None:
-                problems.append("Notes that could not be saved cannot be read. Check access to the queue's dead folder.")
+                problems.append(
+                    "Records for notes that could not be saved cannot be read reliably. "
+                    "Check access and unfinished moves in the queue's dead folder."
+                )
             elif dead:
                 state["dead_letter_note"] = dead_letter_note(dead)
                 problems.append(state["dead_letter_note"])
