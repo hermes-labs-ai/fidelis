@@ -55,8 +55,10 @@ def embed(text: str, size: int = 64) -> list[float]:
 class FakeOllama:
     """Ollama's model list and embedding routes, which can go down and come back."""
 
-    def __init__(self):
-        self.port = free_port()
+    def __init__(self, *, reserve_when_offline=False):
+        self.port = 0
+        self._reserve_when_offline = reserve_when_offline
+        self._online = threading.Event()
         self.refuse = None  # refuse(texts) answers an embedding with HTTP 503, or with the status it returns
         self.refuse_list = False  # True answers the model list with HTTP 503
         self._server: ThreadingHTTPServer | None = None
@@ -66,7 +68,16 @@ class FakeOllama:
         return f"http://127.0.0.1:{self.port}"
 
     def start(self) -> None:
+        if self._server is not None:
+            self._online.set()
+            return
         ollama = self
+
+        class Provider(ThreadingHTTPServer):
+            def verify_request(self, request, client_address):
+                # During an outage, disconnect without replying. Retain our
+                # port so no other listener can receive the test's requests.
+                return ollama._online.is_set()
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -98,12 +109,26 @@ class FakeOllama:
                     return
                 self._reply({"embeddings": [embed(text) for text in inputs]})
 
-        self._server = ThreadingHTTPServer(("127.0.0.1", self.port), Handler)
-        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+        server = Provider(("127.0.0.1", self.port), Handler)
+        self.port = server.server_port
+        self._online.set()
+        self._thread = threading.Thread(target=server.serve_forever, daemon=True)
+        try:
+            self._thread.start()
+        except BaseException:
+            server.server_close()
+            raise
+        self._server = server
 
     def stop(self) -> None:
+        self._online.clear()
+        if not self._reserve_when_offline:
+            self.close()
+
+    def close(self) -> None:
         if self._server is not None:
             self._server.shutdown()
+            self._thread.join(timeout=5)
             self._server.server_close()
             self._server = None
 
@@ -206,10 +231,11 @@ def tool_text(reply: dict) -> str:
 
 @contextmanager
 def isolated_service(root: Path, *, ollama_up: bool = True, start: bool = True):
-    ollama = FakeOllama()
+    ollama = FakeOllama(reserve_when_offline=True)
     try:
-        if ollama_up:
-            ollama.start()
+        ollama.start()
+        if not ollama_up:
+            ollama.stop()
         service = Service(root, ollama)
         try:
             if start:
@@ -218,4 +244,4 @@ def isolated_service(root: Path, *, ollama_up: bool = True, start: bool = True):
         finally:
             service.stop()
     finally:
-        ollama.stop()
+        ollama.close()

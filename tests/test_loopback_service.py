@@ -1,11 +1,27 @@
 """Check readiness, queued identity and teardown in the local service fixture."""
 import json
+import socket
 import subprocess
 import sys
 
 import pytest
 
-from tests.loopback_service import isolated_service, tool_text
+from tests.loopback_service import isolated_service, request, tool_text
+
+
+def test_provider_keeps_its_port_during_outages(tmp_path):
+    with isolated_service(tmp_path, ollama_up=False, start=False) as (_, provider):
+        url = provider.url
+        for _ in range(2):
+            with socket.socket() as other, pytest.raises(OSError):
+                other.bind(("127.0.0.1", provider.port))
+            with pytest.raises(ConnectionError):
+                request(url, "/api/tags")
+            provider.start()
+            assert request(url, "/api/tags")[1]["models"]
+            assert provider.url == url
+            provider.stop()
+    assert provider._server is None and not provider._thread.is_alive()
 
 
 def test_restart_keeps_the_queued_id(tmp_path, monkeypatch):
