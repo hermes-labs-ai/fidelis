@@ -55,7 +55,10 @@ class Embedder:
     fail = False
 
     def embed(self, *args, **kwargs):
-        if self.fail:
+        # True is an outage. A string fails only the notes that contain it.
+        if self.fail is True or (self.fail and self.fail in args[0]):
+            if self.fail is not True:
+                raise ValueError("synthetic text that cannot be embedded")
             raise ConnectionError("synthetic embedding outage")
         return [1.0, 0.0, 0.0]
 
@@ -364,7 +367,7 @@ def test_curated_seed_can_read_managed_dead_letter(tmp_path):
 
     memory = memory_for(tmp_path)
     text = "Synthetic curated fact for a recoverable seed."
-    memory.embedding_model.fail = True
+    memory.embedding_model.fail = text
     result = degrade.safe_add(memory, text, "agent", kind="store")
     assert result["status"] == "queued"
     for _ in range(degrade.MAX_ATTEMPTS):
@@ -863,7 +866,7 @@ def test_genuine_replay_execution_failures_still_exhaust_attempts(tmp_path, monk
     queued_source(memory, "Synthetic retained source with a durable retrieval fact.",
                   kind="add" if failure == "add_id_conflict" else "store", record_id="source")
     if failure == "embedding":
-        memory.embedding_model.fail = True
+        memory.embedding_model.fail = "Synthetic retained source"
     else:
         rid = "collision" if failure == "add_id_conflict" else "source"
         memory.vector_store.rows[rid] = {"data": "Synthetic conflicting identity", "user_id": "other"}
@@ -874,6 +877,19 @@ def test_genuine_replay_execution_failures_still_exhaust_attempts(tmp_path, monk
         result = degrade.replay_queue(memory, "agent")
     assert result["dead_lettered"] == 1 and degrade.queued_count() == 0
     assert json.loads(next((degrade._queue_dir() / "dead").glob("*.json")).read_text())["attempts"] == degrade.MAX_ATTEMPTS
+
+
+def test_an_embedding_outage_keeps_managed_notes_and_their_retries(tmp_path):
+    memory = memory_for(tmp_path, 3)
+    memory.embedding_model.fail = True
+    for text in ("Synthetic first waiting note.", "Synthetic second waiting note."):
+        assert degrade.safe_add(memory, text, "agent", kind="store")["status"] == "queued"
+    for _ in range(degrade.MAX_ATTEMPTS + 1):
+        result = degrade.replay_queue(memory, "agent")
+        assert (result["status"], result["remaining"], result["dead_lettered"]) == ("waiting", 2, 0)
+    assert all(json.loads(path.read_text())["attempts"] == 0 for path in degrade._queue_dir().glob("*.json"))
+    memory.embedding_model.fail = False
+    assert degrade.replay_queue(memory, "agent")["replayed"] == 2
 
 
 def test_stable_replay_does_not_accept_foreign_payload(tmp_path):
@@ -1471,7 +1487,7 @@ def test_dead_plain_source_client_retry_and_original_recovery(tmp_path, limit, f
     memory = memory_for(tmp_path, limit)
     degrade.configure_temporal(tmp_path / "store")
     text = "Synthetic plain source with a durable verification condition."
-    memory.embedding_model.fail = True
+    memory.embedding_model.fail = text
     original = degrade.safe_add(memory, text, "agent", kind="store")
     with monkeypatch.context() as patch:
         if failure == "insert":
@@ -1626,6 +1642,7 @@ def test_mutation_during_replay_preserves_current_journal_and_skips_settled_path
     future = old_path.with_name("z-future.json")
     old_path.rename(future)
     _, current = queued_source(memory, "Synthetic current replay mutation.", kind="add")
+    os.utime(future, (current.stat().st_mtime + 1,) * 2)  # Its turn comes after the current one.
     seen = []
 
     def mutate(self, text, user_id):

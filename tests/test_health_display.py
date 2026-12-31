@@ -1,4 +1,4 @@
-"""CLI and MCP should describe the same /health snapshot without retrying it."""
+"""CLI and MCP describe the same /health snapshot. The CLI first waits for a check in progress."""
 
 import pytest
 
@@ -45,9 +45,16 @@ def test_health_snapshot(monkeypatch, capsys, health, expected):
 
     monkeypatch.setattr(cli, "_get", get)
     monkeypatch.setattr(mcp_server, "_http_get", get)
-    cli.cmd_health(None)
+    monkeypatch.setattr(cli.time, "sleep", lambda seconds: None)
+    if health["status"] == "ok":
+        cli.cmd_health(None)
+    else:
+        with pytest.raises(SystemExit) as stopped:
+            cli.cmd_health(None)
+        assert stopped.value.code == 1
     output = capsys.readouterr().out
-    assert requests == ["/health"]
+    assert set(requests) == {"/health"}
+    assert (len(requests) > 1) is bool(health.get("probe_refreshing"))
     requests.clear()
     result = mcp_server._tool_health({})
     assert requests == ["/health", "/stats"]
@@ -58,3 +65,11 @@ def test_health_snapshot(monkeypatch, capsys, health, expected):
             f"memories: {expected}",
             f"version: {health.get('version', '0.3.0')}",
         ]
+
+
+def test_cli_waits_for_a_check_in_progress(monkeypatch, capsys):
+    replies = [{"status": "degraded", "count": 5, "probe_refreshing": True}, {"status": "ok", "count": 5}]
+    monkeypatch.setattr(cli, "_get", lambda path: replies.pop(0))
+    monkeypatch.setattr(cli.time, "sleep", lambda seconds: None)
+    cli.cmd_health(None)
+    assert "status: ok" in capsys.readouterr().out and not replies

@@ -139,7 +139,13 @@ def _server_pressure() -> tuple[bool, int]:
         with urllib.request.urlopen(f"{_server_url()}/health", timeout=3) as resp:
             data = json.loads(resp.read())
         queued = int(data.get("queued", 0))
-        degraded = data.get("status") != "ok"
+        if "problems" in data:
+            # An old unsaved note also makes the service degraded, but it can take new ones.
+            degraded = bool(data.get("search_error")) or (
+                bool(data.get("store_loaded")) and data.get("write_available") is False
+            )
+        else:
+            degraded = data.get("status") != "ok"
         return (degraded or queued >= HEALTH_QUEUE_PAUSE, queued)
     except (urllib.error.URLError, OSError, ValueError):
         # If we can't reach health, assume pressure — don't pile on.

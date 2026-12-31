@@ -21,10 +21,10 @@ def temp_queue(tmp_path, monkeypatch):
 
 
 class _AlwaysFailingMemory:
-    """Both add() and the verbatim path fail."""
+    """Both add() and the verbatim path fail, although embedding works."""
     class _Embedder:
         def embed(self, text, *args, **kwargs):
-            raise ConnectionError("ollama down")
+            return [0.0] * 8
 
     class _Store:
         def insert(self, **kwargs):

@@ -536,6 +536,24 @@ Exactly six tools are exposed: `fidelis_recall`, `fidelis_store`,
 - Recent accepts `limit`, `kind` (`all` or `corrections`), and optional `since`.
 - Health reports availability; a lazy, unloaded store is not an empty corpus.
 
+**After 0.3.0 (not released yet).** Health is `degraded` when accepted notes are not
+saved. `problems` lists each reason in words, `queued` counts notes that are
+waiting, and `dead_letter` counts notes that are no longer retried.
+`fidelis health` and `fidelis doctor` then exit with status 1. `/live` only
+says that the process runs.
+
+A note that fails does not hold up the others. Every sweep takes the notes that
+were tried longest ago and stops after ten failures, so with 300 waiting notes
+each one gets a turn within 30 sweeps. Sweeps run every ten seconds while notes
+are due. A note rests for 30 seconds between tries, and for up to eight minutes when it
+keeps failing while others are saved. A timeout or a server error from
+Ollama never uses up a note's retries, so such a note stays in the queue and
+health names its ID when others were saved since. A note that Ollama rejects, or
+that the store cannot write, moves to the queue's `dead` folder after five attempts.
+
+If both a note and its correction were set aside, move the note back into the
+queue directory and let it save before you move its correction back.
+
 The old four-tool surface and `cogito_*` compatibility tool names are retired.
 Reconfigure standing instructions and restart MCP clients on upgrade.
 JSON-RPC batches are accepted only when the negotiated protocol supports them
