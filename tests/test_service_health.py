@@ -249,6 +249,26 @@ def test_replaced_managed_queue_needs_a_fresh_binding(queue, tmp_path, monkeypat
     assert (original / "pending.json").exists()
 
 
+@pytest.mark.parametrize("cold", [False, True])
+def test_broken_queue_parent_is_not_an_empty_queue(tmp_path, monkeypatch, cold):
+    storage = tmp_path / "storage"
+    link = tmp_path / "alias"
+    link.symlink_to(storage, target_is_directory=True)
+    root = link / "nested" / "queue"
+    monkeypatch.setenv("FIDELIS_QUEUE_DIR", str(root))
+    service = server.MemoryHolder({}) if cold else _store()
+    handler = _handler(service)
+    broken = _settled(handler)
+    assert broken["status"] == "degraded" and _pressure(broken) == (True, -1)
+    assert broken["queued"] is None and broken["dead_letter"] is None
+    storage.mkdir()
+    recovered = _settled(handler)
+    assert not root.exists() and recovered["status"] == "ok"
+    assert recovered["queued"] == recovered["dead_letter"] == 0
+    if cold:
+        assert not service.ready
+
+
 def test_absent_cold_queue_is_empty_without_creation(tmp_path, monkeypatch):
     root = tmp_path / "absent"
     monkeypatch.setenv("FIDELIS_QUEUE_DIR", str(root))

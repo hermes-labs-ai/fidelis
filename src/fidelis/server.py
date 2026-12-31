@@ -1281,7 +1281,17 @@ def make_handler(memory: object, cfg: dict) -> type:
         if not same_queue():
             return mismatch
         if original is None:
-            return {"queued": 0, "dead_letter": 0}
+            # A cold queue may not have been created yet. Follow its configured
+            # ancestors so a broken link is never mistaken for an empty store.
+            try:
+                for parent in _queue_dir().parents:
+                    if metadata(parent) is not None:
+                        if parent.is_dir() and os.access(parent, os.W_OK | os.X_OK):
+                            return {"queued": 0, "dead_letter": 0}
+                        break
+            except OSError:
+                return mismatch
+            return mismatch
         try:
             fd = os.open(root, flags)
         except OSError:
