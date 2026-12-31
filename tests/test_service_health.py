@@ -104,6 +104,48 @@ def test_inaccessible_record_blocks_writes(queue, folder, field, kind):
     assert _pressure(health)[0] and not health["queue_only"]
 
 
+@pytest.mark.parametrize("during", [False, True])
+def test_retargeted_queue_cannot_hide_retained_records(queue, tmp_path, monkeypatch, during):
+    link = tmp_path / "configured"
+    link.symlink_to(queue, target_is_directory=True)
+    monkeypatch.setenv("FIDELIS_QUEUE_DIR", str(link))
+    holder = server.MemoryHolder({})
+    holder._memory = _store()
+    holder._memory._fidelis_budget = server.StoreBudget(tmp_path / "store", link)
+    (queue / "pending.json").write_text("{}")
+    (queue / "dead" / "retired.json").write_text("{}")
+    monkeypatch.setattr(server, "store_stats", lambda *args: {"current": 5})
+    handler = _handler(holder)
+    health = _settled(handler)
+    assert (health["queued"], health["dead_letter"]) == (1, 1)
+    other = tmp_path / "empty"
+    other.mkdir()
+    count = server.queued_count
+
+    def retarget():
+        link.unlink()
+        link.symlink_to(other, target_is_directory=True)
+        return count()
+
+    with monkeypatch.context() as patch_count:
+        if during:
+            patch_count.setattr(server, "queued_count", retarget)
+        else:
+            retarget()
+        for endpoint in ("/health", "/stats"):
+            result = _invoke_get(handler, endpoint)
+            assert result["queued"] is None and result["dead_letter"] is None
+    moved = _settled(handler)
+    assert moved["status"] == "degraded" and moved["write_available"] is False
+    assert _pressure(moved) == (True, -1)
+    assert _invoke_get(handler, "/capabilities")["readiness"] == "degraded"
+    assert _invoke_get(handler, "/live")["status"] == "alive"
+    link.unlink()
+    link.symlink_to(queue, target_is_directory=True)
+    restored = _settled(handler)
+    assert (restored["queued"], restored["dead_letter"]) == (1, 1)
+
+
 def test_inaccessible_queue_parent(queue):
     (queue / "pending.json").write_text("{}")
     (queue / "dead" / "retired.json").write_text("{}")

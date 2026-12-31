@@ -1224,6 +1224,18 @@ def make_handler(memory: object, cfg: dict) -> type:
 
         unavailable = object()
 
+        def same_queue():
+            # Admission binds the resolved directory when the store loads.
+            # A retargeted link must not substitute a different inventory.
+            active = memory._memory if isinstance(memory, MemoryHolder) else memory
+            budget = getattr(active, "_fidelis_budget", None)
+            if not isinstance(budget, StoreBudget):
+                return True
+            try:
+                return _queue_dir() == root and root.samefile(budget.queue)
+            except OSError:
+                return False
+
         def modified(folder):
             # Path.exists() and Path.is_file() can suppress permission errors.
             # Only a missing directory can represent an empty inventory.
@@ -1267,10 +1279,15 @@ def make_handler(memory: object, cfg: dict) -> type:
             dead_stamp = modified(dead)
             return pending_stamp, dead_stamp, count(dead, dead_count, dead_stamp)
 
+        mismatch = {"queued": None, "dead_letter": None, "queue_changed": True}
+        if not same_queue():
+            return mismatch
         before = stamp()
         for _ in range(3):
             queued = count(root, queued_count, before[0])
             after = stamp()
+            if not same_queue():
+                return mismatch
             if before == after:
                 return {"queued": queued, "dead_letter": after[2]}
             before = after
@@ -1313,7 +1330,10 @@ def make_handler(memory: object, cfg: dict) -> type:
             state["status"] == "ok" and not problems
             and None not in (queued, dead) and bool(queued or dead)
         )
-        if state.get("inventory_changing"):
+        if state.get("queue_changed"):
+            state["write_available"] = False
+            problems.append("Cannot verify the active queue. Check the original FIDELIS_QUEUE_DIR and its access.")
+        elif state.get("inventory_changing"):
             problems.append("The queue is changing. Check again shortly for a count.")
         else:
             if None in (queued, dead):

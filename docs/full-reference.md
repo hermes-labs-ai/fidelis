@@ -482,7 +482,9 @@ These count records across stores sharing the queue. A record may
 remain after a successful write. Check its ID against the original store
 before archiving anything. An unknown count is `null`. Check access to
 the directories and files, including links left by unfinished moves, or
-retry while the queue is changing.
+retry while the queue is changing. A running store keeps its original
+queue directory. If a configured link changes, restore access to the
+original queue before continuing imports.
 
 Between batches of 50 files, `watch` waits briefly for a running health
 check. It pauses for an unavailable service, an unfinished check, an
