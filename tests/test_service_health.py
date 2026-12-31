@@ -235,7 +235,9 @@ def test_replaced_managed_queue_needs_a_fresh_binding(queue, tmp_path, monkeypat
     for endpoint in ("/health", "/stats"):
         report = _invoke_get(handler, endpoint)
         assert report["queued"] is None and report["dead_letter"] is None
-    assert _pressure(_settled(handler)) == (True, -1)
+    report = _settled(handler)
+    assert _pressure(report) == (True, -1)
+    assert "Restart" in " ".join(report["problems"])
     assert _invoke_get(handler, "/capabilities")["readiness"] == "degraded"
     # The old process recognizes its own directory when restored.
     queue.rmdir()
@@ -278,6 +280,30 @@ def test_absent_cold_queue_is_empty_without_creation(tmp_path, monkeypatch):
     assert health["status"] == "ok" and (health["queued"], health["dead_letter"]) == (0, 0)
 
 
+@pytest.mark.parametrize("dead", [False, True])
+@pytest.mark.parametrize("cold", [False, True])
+def test_read_only_queue_preserves_counts_and_pauses_import(queue, dead, cold):
+    folder = queue / "dead" if dead else queue
+    holder = server.MemoryHolder({})
+    if not cold:
+        holder._memory = _store()
+    handler = _handler(holder)
+    folder.chmod(0o555)
+    try:
+        if os.access(folder, os.W_OK):
+            pytest.skip("process can still write to the directory")
+        health = _settled(handler)
+        assert (health["queued"], health["dead_letter"]) == (0, 0)
+        assert health["status"] == _invoke_get(handler, "/capabilities")["readiness"] == "degraded"
+        assert health["write_available"] is False and _pressure(health) == (True, 0)
+        assert "read-only" in " ".join(health["problems"])
+        assert _invoke_get(handler, "/live")["status"] == "alive"
+        assert holder.ready is not cold
+    finally:
+        folder.chmod(0o700)
+    assert _settled(handler)["status"] == "ok"
+
+
 def test_inaccessible_queue_parent(queue):
     (queue / "pending.json").write_text("{}")
     (queue / "dead" / "retired.json").write_text("{}")
@@ -318,7 +344,8 @@ def test_unfinished_retirement_does_not_report_conflicting_states(queue):
     interrupted = _settled(handler)
     assert interrupted["status"] == "degraded" and _pressure(interrupted)[0]
     assert interrupted["queued"] is None and interrupted["dead_letter"] is None
-    assert "waiting to be saved" not in " ".join(interrupted["problems"])
+    assert not interrupted["queue_only"] and "dead_letter_note" not in interrupted
+    assert "unfinished moves" in " ".join(interrupted["problems"])
     source.unlink()
     settled = _settled(handler)
     assert (settled["queued"], settled["dead_letter"]) == (0, 1)

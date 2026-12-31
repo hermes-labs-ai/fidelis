@@ -17,8 +17,14 @@ import json
 import threading
 from unittest.mock import MagicMock, patch
 
+import pytest
 
 from fidelis.server import make_handler
+
+
+@pytest.fixture(autouse=True)
+def isolated_queue(tmp_path, monkeypatch):
+    monkeypatch.setenv("FIDELIS_QUEUE_DIR", str(tmp_path / "queue"))
 
 
 # ---------------------------------------------------------------------------

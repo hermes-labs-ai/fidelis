@@ -482,19 +482,26 @@ These count records across stores sharing the queue. A record may
 remain after a successful write. Check its ID against the original store
 before archiving anything. An unknown count is `null`. Check access to
 the directories and files, including links left by unfinished moves, or
-retry while the queue is changing. A running store keeps its original
-queue directory. If a configured link changes, restore access to the
-original queue before continuing imports.
+retry after activity slows. During a large replay, moves can keep both
+counts temporarily `null`. A read-only queue or `dead` directory pauses
+imports even when both counts are known.
+
+A running store checks the queue directory's device and inode. Restore
+access to the original queue if a configured link changes. Stop the
+service before moving or replacing storage and restart it with the
+intended queue. Filesystems can reuse an inode after deletion.
 
 Between batches of 50 files, `watch` waits briefly for a running health
-check. It pauses for an unavailable service, an unfinished check, an
-unknown count or at least 200 queued records. A smaller backlog or a
+check. It pauses for an unavailable service, an unfinished check, a
+failed read or search, unavailable writes to a loaded store, an unknown
+queue count or at least 200 queued records. A smaller backlog or a
 retained dead letter by itself does not pause imports. The service marks
-these warnings with `queue_only`. Older services without detailed health
-trigger a pause on any degraded status. If pressure persists on a second
-check after five seconds, the scan stops early. `watch --once` still
-exits 0 after the scan. Check the reported ingestion count before
-assuming every file was imported.
+these warnings with `queue_only`. Older watch clients and services
+without detailed health treat any degraded status as pressure.
+
+If pressure persists on a second check after five seconds, the scan
+stops early. `watch --once` still exits 0 after the scan. Check the
+reported ingestion count before assuming every file was imported.
 
 **ChatGPT** [connects to remote MCP servers](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt).
 The stdio command cannot be pasted into a server URL field. Keep the

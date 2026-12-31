@@ -1265,12 +1265,13 @@ def make_handler(memory: object, cfg: dict) -> type:
 
         def inventory_stamp(fd):
             pending = stamp(fd)
+            writable = os.access(".", os.W_OK | os.X_OK, dir_fd=fd)
             try:
                 child = os.open("dead", flags, dir_fd=fd)
             except FileNotFoundError:
-                return pending, None, 0
+                return pending, None, 0, writable
             except OSError:
-                return pending, None, None
+                return pending, None, None, writable
             try:
                 # A move can change only the dead directory, even when links
                 # make its count unknown both before and after the move.
@@ -1279,7 +1280,8 @@ def make_handler(memory: object, cfg: dict) -> type:
                     count = dead_count(child)
                 except OSError:
                     count = None
-                return pending, retired, count
+                writable = writable and os.access(".", os.W_OK | os.X_OK, dir_fd=child)
+                return pending, retired, count, writable
             finally:
                 os.close(child)
 
@@ -1314,7 +1316,10 @@ def make_handler(memory: object, cfg: dict) -> type:
                 if not same_queue():
                     return mismatch
                 if before == after:
-                    return {"queued": queued, "dead_letter": after[2]}
+                    result = {"queued": queued, "dead_letter": after[2]}
+                    if not after[3]:
+                        result["queue_read_only"] = True
+                    return result
                 before = after
             return {"queued": None, "dead_letter": None, "inventory_changing": True}
         except OSError:
@@ -1355,13 +1360,19 @@ def make_handler(memory: object, cfg: dict) -> type:
                     }.get(error, "A test search failed. Check Ollama and the server's log."))
 
         queued, dead = state["queued"], state["dead_letter"]
+        if state.get("queue_read_only"):
+            state["write_available"] = False
+            problems.append("The queue or its dead folder is read-only. Check directory permissions.")
         state["queue_only"] = (
             state["status"] == "ok" and not problems
             and None not in (queued, dead) and bool(queued or dead)
         )
         if state.get("queue_changed"):
             state["write_available"] = False
-            problems.append("Cannot verify the active queue. Check the original FIDELIS_QUEUE_DIR and its access.")
+            problems.append(
+                "Cannot verify the active queue. Check the original FIDELIS_QUEUE_DIR and its access. "
+                "Restart the service after an intentional move."
+            )
         elif state.get("inventory_changing"):
             problems.append("The queue is changing. Check again shortly for a count.")
         else:
