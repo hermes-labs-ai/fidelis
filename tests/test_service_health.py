@@ -303,18 +303,32 @@ def test_broken_queue_parent_is_not_an_empty_queue(tmp_path, monkeypatch, cold):
         assert not service.ready
 
 
-def test_absent_cold_queue_is_empty_without_creation(tmp_path, monkeypatch):
+@pytest.mark.parametrize("fallback", [False, True])
+def test_absent_cold_queue_is_empty_without_creation(tmp_path, monkeypatch, fallback):
+    if fallback:
+        monkeypatch.setattr(server, "_QUEUE_DIRECTORY_FDS", False)
     root = tmp_path / "absent"
     monkeypatch.setenv("FIDELIS_QUEUE_DIR", str(root))
     holder = server.MemoryHolder({})
     health = _settled(_handler(holder))
     assert not holder.ready and not root.exists()
     assert health["status"] == "ok" and (health["queued"], health["dead_letter"]) == (0, 0)
+    tmp_path.chmod(0o555)
+    try:
+        if not os.access(tmp_path, os.W_OK):
+            unavailable = _settled(_handler(holder))
+            assert _pressure(unavailable) == (True, -1)
+            assert not root.exists() and not holder.ready
+    finally:
+        tmp_path.chmod(0o700)
 
 
 @pytest.mark.parametrize("dead", [False, True])
 @pytest.mark.parametrize("cold", [False, True])
-def test_read_only_queue_preserves_counts_and_pauses_import(queue, dead, cold):
+@pytest.mark.parametrize("fallback", [False, True])
+def test_read_only_queue_preserves_counts_and_pauses_import(queue, dead, cold, fallback, monkeypatch):
+    if fallback:
+        monkeypatch.setattr(server, "_QUEUE_DIRECTORY_FDS", False)
     folder = queue / "dead" if dead else queue
     holder = server.MemoryHolder({})
     if not cold:

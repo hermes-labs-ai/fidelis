@@ -1224,17 +1224,7 @@ def make_handler(memory: object, cfg: dict) -> type:
 
     def _health_inventory() -> dict:
         """Read both counters as a pair. A retirement can change either directory."""
-        if not _QUEUE_DIRECTORY_FDS or not hasattr(os, "O_DIRECTORY") or not hasattr(os, "O_NOFOLLOW"):
-            # Best-effort compatibility counts only where descriptor APIs are
-            # absent. Never fall back after a failed descriptor-based check.
-            try:
-                dead = dead_count()
-            except OSError:
-                dead = None
-            return {"queued": _health_queue_count(), "dead_letter": dead}
-
         mismatch = {"queued": None, "dead_letter": None, "queue_changed": True}
-        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
         def manager():
             active = memory._memory if isinstance(memory, MemoryHolder) else memory
@@ -1313,6 +1303,22 @@ def make_handler(memory: object, cfg: dict) -> type:
             except OSError:
                 return mismatch
             return mismatch
+        if not _QUEUE_DIRECTORY_FDS or not hasattr(os, "O_DIRECTORY") or not hasattr(os, "O_NOFOLLOW"):
+            # Keep the previous best-effort path counts only when the platform
+            # lacks descriptor APIs. A failed descriptor check stays a failure.
+            result = {"queued": _health_queue_count(), "dead_letter": None}
+            folder = root / "dead"
+            try:
+                info = metadata(folder)
+                if not os.access(root, os.W_OK) or (info is not None and not os.access(folder, os.W_OK)):
+                    result["queue_read_only"] = True
+                if info is None or not S_ISLNK(info.st_mode):
+                    result["dead_letter"] = dead_count()
+            except OSError:
+                pass
+            return result if same_queue() else mismatch
+
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
         try:
             fd = os.open(root, flags)
         except OSError:
