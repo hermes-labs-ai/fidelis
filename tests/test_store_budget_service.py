@@ -2,7 +2,6 @@
 
 import json
 import os
-import socket
 import subprocess
 import sys
 import threading
@@ -14,24 +13,13 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
-from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.error import URLError
 
 import pytest
 
 from fidelis import mcp_server, seed, server
 from fidelis.temporal import format_instant
-
-
-def request(base, path, body=None):
-    data = json.dumps(body).encode() if body is not None else None
-    query = Request(base + path, data=data, headers={"Content-Type": "application/json"})
-    try:
-        with urlopen(query, timeout=12) as response:
-            return response.status, json.load(response)
-    except HTTPError as error:
-        with error:
-            return error.code, json.load(error)
+from tests.loopback_service import free_port, request
 
 
 @pytest.fixture
@@ -102,9 +90,7 @@ def service_env(tmp_path, monkeypatch, provider):
     upstream, _ = provider
     home = tmp_path / "home"
     home.mkdir()
-    with socket.socket() as port:
-        port.bind(("127.0.0.1", 0))
-        port_number = port.getsockname()[1]
+    port_number = free_port()
     env = {
         **os.environ,
         "HOME": str(home),
