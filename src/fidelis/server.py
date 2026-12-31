@@ -1219,20 +1219,23 @@ def make_handler(memory: object, cfg: dict) -> type:
 
     def _health_inventory() -> dict:
         """Read both counters as a pair. A retirement can change either directory."""
-        root = _queue_dir()
-        dead = root / "dead"
+        def managed_queue():
+            active = memory._memory if isinstance(memory, MemoryHolder) else memory
+            budget = getattr(active, "_fidelis_budget", None)
+            return budget.queue if isinstance(budget, StoreBudget) else None
 
+        # Check and count the directory bound at admission, including while a
+        # configured symlink points elsewhere. A cold store has no binding yet.
+        binding = managed_queue()
+        root = binding if binding is not None else _queue_dir()
+        dead = root / "dead"
         unavailable = object()
 
         def same_queue():
-            # Admission binds the resolved directory when the store loads.
-            # A retargeted link must not substitute a different inventory.
-            active = memory._memory if isinstance(memory, MemoryHolder) else memory
-            budget = getattr(active, "_fidelis_budget", None)
-            if not isinstance(budget, StoreBudget):
-                return True
+            if managed_queue() != binding:
+                return False
             try:
-                return _queue_dir() == root and root.samefile(budget.queue)
+                return binding is None or root.samefile(_queue_dir())
             except OSError:
                 return False
 
@@ -1258,19 +1261,18 @@ def make_handler(memory: object, cfg: dict) -> type:
             if stamp is unavailable:
                 return None
             try:
-                if stamp is None:
-                    return read()
-                if not os.access(folder, os.R_OK | os.X_OK):
-                    return None
-                for path in folder.iterdir():
-                    if path.suffix != ".json":
-                        continue
-                    info = path.lstat()
-                    # A linked file may still be moving between folders.
-                    # Do not report it as both pending and retired.
-                    if not S_ISREG(info.st_mode) or info.st_nlink != 1 or not os.access(path, os.R_OK):
+                if stamp is not None:
+                    if not os.access(folder, os.R_OK | os.X_OK):
                         return None
-                return read()
+                    for path in folder.iterdir():
+                        if path.suffix != ".json":
+                            continue
+                        info = path.lstat()
+                        # A linked file may still be moving between folders.
+                        # Do not report it as both pending and retired.
+                        if not S_ISREG(info.st_mode) or info.st_nlink != 1 or not os.access(path, os.R_OK):
+                            return None
+                return read(binding) if binding is not None else read()
             except OSError:
                 return None
 

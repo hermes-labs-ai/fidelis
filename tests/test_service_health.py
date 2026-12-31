@@ -122,10 +122,10 @@ def test_retargeted_queue_cannot_hide_retained_records(queue, tmp_path, monkeypa
     other.mkdir()
     count = server.queued_count
 
-    def retarget():
+    def retarget(*args):
         link.unlink()
         link.symlink_to(other, target_is_directory=True)
-        return count()
+        return count(*args)
 
     with monkeypatch.context() as patch_count:
         if during:
@@ -144,6 +144,41 @@ def test_retargeted_queue_cannot_hide_retained_records(queue, tmp_path, monkeypa
     link.symlink_to(queue, target_is_directory=True)
     restored = _settled(handler)
     assert (restored["queued"], restored["dead_letter"]) == (1, 1)
+
+
+@pytest.mark.parametrize("dead", [False, True])
+def test_managed_inventory_cannot_switch_queues_temporarily(queue, tmp_path, monkeypatch, dead):
+    link = tmp_path / "configured"
+    link.symlink_to(queue, target_is_directory=True)
+    monkeypatch.setenv("FIDELIS_QUEUE_DIR", str(link))
+    other = tmp_path / "empty"
+    other.mkdir()
+    memory = _store()
+    memory._fidelis_budget = server.StoreBudget(tmp_path / "store", link)
+    handler = _handler(memory)
+    monkeypatch.setattr(server, "store_stats", lambda *args: {"current": 5})
+    folder = queue / "dead" if dead else queue
+    total = 1 if dead else watch_cmd.HEALTH_QUEUE_PAUSE
+    for index in range(total):
+        (folder / f"{index}.json").write_text("{}")
+    name = "dead_count" if dead else "queued_count"
+    count = getattr(server, name)
+
+    def during_count(*args):
+        link.unlink()
+        link.symlink_to(other, target_is_directory=True)
+        try:
+            return count(*args)
+        finally:
+            link.unlink()
+            link.symlink_to(queue, target_is_directory=True)
+
+    monkeypatch.setattr(server, name, during_count)
+    field = "dead_letter" if dead else "queued"
+    health = _settled(handler)
+    assert health[field] == _invoke_get(handler, "/stats")[field] == total
+    assert health["status"] == "degraded"
+    assert _pressure(health)[0] is (not dead)
 
 
 def test_inaccessible_queue_parent(queue):

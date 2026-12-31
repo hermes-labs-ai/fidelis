@@ -373,18 +373,19 @@ def queue_write(
     return mid
 
 
-def queued_count() -> int:
+def _count_notes(folder: Path) -> int:
     try:
-        return sum(1 for path in _queue_dir().iterdir() if path.suffix == ".json" and path.is_file())
+        return sum(1 for path in folder.iterdir() if path.suffix == ".json" and path.is_file())
     except FileNotFoundError:
         return 0
 
 
-def dead_count() -> int:
-    try:
-        return sum(1 for path in _dead_dir().iterdir() if path.suffix == ".json" and path.is_file())
-    except FileNotFoundError:
-        return 0
+def queued_count(queue_dir: Path | None = None) -> int:
+    return _count_notes(queue_dir if queue_dir is not None else _queue_dir())
+
+
+def dead_count(queue_dir: Path | None = None) -> int:
+    return _count_notes(queue_dir / "dead" if queue_dir is not None else _dead_dir())
 
 
 QUEUE_LOCATION = "FIDELIS_QUEUE_DIR (default ~/.cogito/queue)"
