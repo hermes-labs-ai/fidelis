@@ -462,6 +462,52 @@ running and that its port matches the client's `FIDELIS_PORT` (default
 `19420`). Run `fidelis doctor` in the service environment to check the port
 and Ollama embedding model. Test recall with a known, non-sensitive note.
 
+**Unreleased client behavior.** If a service check is in progress,
+`fidelis health` and `fidelis doctor` poll for up to ten seconds plus
+any request already in flight. Both exit 1 if the check stays unfinished
+or the service reports degraded health. A listening service can still
+load its store on first use. The memory count is unknown until then.
+
+The MCP tool `fidelis_health` reads one health snapshot without polling,
+then requests statistics. It keeps queue counts from the snapshot, uses
+statistics for missing fields and shows unavailable counts as unknown.
+
+**Unreleased service behavior.** `GET /health` and `GET /capabilities`
+report degraded readiness while the queue or its `dead` folder contains records.
+Read `problems` in the health response for the reasons. A cold store
+can still load on first use. `GET /live` checks the process separately.
+
+Both `GET /health` and `GET /stats` report `queued` and `dead_letter`.
+These count records across stores sharing the queue. A record may
+remain after a successful write. Check its ID against the original store
+before archiving anything. An unknown count is `null`. Check access to
+the directories and files, including links left by unfinished moves, or
+retry after activity slows. During a large replay, moves can keep both
+counts temporarily `null`. A read-only queue or `dead` directory pauses
+imports even when both counts are known.
+
+A running store checks the queue directory's device and inode. Restore
+access to the original queue if a configured link changes. Stop the
+service before moving or replacing storage and restart it with the
+intended queue. Filesystems can reuse an inode after deletion.
+
+Stable support covers macOS and Ubuntu. On other platforms without
+directory descriptor APIs, the foreground service counts each folder by
+path on a best-effort basis. These two counts can reflect different
+moments during a move.
+
+Between batches of 50 files, `watch` waits briefly for a running health
+check. It pauses for an unavailable service, an unfinished check, a
+failed read or search, unavailable writes to a loaded store, an unknown
+queue count or at least 200 queued records. A smaller backlog or a
+retained dead letter by itself does not pause imports. The service marks
+these warnings with `queue_only`. Older watch clients and services
+without detailed health treat any degraded status as pressure.
+
+If pressure persists on a second check after five seconds, the scan
+stops early. `watch --once` still exits 0 after the scan. Check the
+reported ingestion count before assuming every file was imported.
+
 **ChatGPT** [connects to remote MCP servers](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt).
 The stdio command cannot be pasted into a server URL field. Keep the
 Fidelis HTTP service local. Its API does not provide a remote MCP endpoint.

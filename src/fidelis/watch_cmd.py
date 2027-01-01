@@ -11,11 +11,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+from fidelis.diagnostics import settled_health
 
 DEFAULT_GLOB_PATTERNS = ("*.md", "*.txt")
 DEFAULT_MAX_FILES = 500
@@ -27,9 +30,8 @@ LEDGER_PATH = Path.home() / ".fidelis" / "watched.json"
 # into a watched directory does not OOM the user's machine or hammer the
 # server's embedding queue:
 #   - INGEST_BATCH_SIZE: process in chunks of this many files between health
-#     checks. After each batch we check /health; if the server reports
-#     degraded or queued depth above the threshold, we pause the watcher.
-#   - HEALTH_QUEUE_PAUSE: if /health reports more than this many items in
+#     checks. Pause when a service check fails or the queue reaches its limit.
+#   - HEALTH_QUEUE_PAUSE: if /health reports at least this many items in
 #     the graceful-degrade queue, the server is already behind — stop
 #     adding more until it catches up.
 #   - SESSION_BYTE_CAP: refuse to push more than this many total bytes in a
@@ -132,16 +134,41 @@ def _ingest_file(path: Path, verbose: bool, max_bytes: int = DEFAULT_MAX_FILE_BY
 def _server_pressure() -> tuple[bool, int]:
     """Check /health. Returns (under_pressure, queued_depth).
 
-    under_pressure=True means the server is degraded or its graceful-degrade
-    queue is deeper than HEALTH_QUEUE_PAUSE. Caller should pause.
+    Queue warnings alone need not prevent writes. Keep the original
+    degraded-status rule for services without the new health details.
     """
-    try:
+    def read():
         with urllib.request.urlopen(f"{_server_url()}/health", timeout=3) as resp:
-            data = json.loads(resp.read())
-        queued = int(data.get("queued", 0))
-        degraded = data.get("status") != "ok"
-        return (degraded or queued >= HEALTH_QUEUE_PAUSE, queued)
-    except (urllib.error.URLError, OSError, ValueError):
+            return json.loads(resp.read())
+
+    try:
+        data = settled_health(read)
+        queued = data.get("queued")
+        if type(queued) is not int or queued < 0:
+            return True, -1
+        dead = data.get("dead_letter", 0)
+        if type(dead) is not int or dead < 0 or queued >= HEALTH_QUEUE_PAUSE:
+            return True, queued
+        if data.get("probe_refreshing") or data.get("search_error"):
+            return True, queued
+        if data.get("store_loaded") is not False:
+            if data.get("write_available") is False or data.get("count", 0) < 0:
+                return True, queued
+        problems = data.get("problems")
+        if data.get("status") == "ok":
+            return bool(problems), queued
+        if data.get("status") != "degraded" or not isinstance(problems, list) or not problems:
+            return True, queued
+        if "queue_only" in data:
+            allowed = data["queue_only"] is True and bool(queued or dead)
+        else:
+            # Early detailed replies had only a dead-letter summary, sometimes
+            # without a count. Never infer cause from a nonzero count alone.
+            allowed = len(problems) == 1 and bool(re.fullmatch(
+                r"[1-9]\d* accepted notes? could not be saved completely", problems[0]
+            ))
+        return not allowed, queued
+    except (urllib.error.URLError, OSError, ValueError, TypeError, AttributeError):
         # If we can't reach health, assume pressure — don't pile on.
         return (True, -1)
 
@@ -173,7 +200,7 @@ def _ingest_with_backpressure(
             under, queued = _server_pressure()
             if under:
                 print(
-                    f"  [backpressure] server queued={queued} (>= {HEALTH_QUEUE_PAUSE}) — "
+                    f"  [backpressure] server under pressure (queued={queued}) — "
                     f"pausing {PAUSE_S}s before next batch",
                     file=sys.stderr,
                 )

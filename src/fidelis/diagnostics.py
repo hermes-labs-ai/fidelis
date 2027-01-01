@@ -152,6 +152,30 @@ def format_health_count(health: dict) -> str:
     return f"{count} (cached, health check in progress)" if refreshing else str(count)
 
 
+def health_problems(health: dict) -> list[str]:
+    """Normalize current and legacy health responses."""
+    problems = health.get("problems")
+    if isinstance(problems, list):
+        return [str(problem) for problem in problems]
+    return [str(health[key]) for key in ("search_error", "dead_letter_note") if health.get(key)]
+
+
+def settled_health(read):
+    """Observe a completed probe even when the server keeps it for just 200 ms."""
+    import time
+
+    deadline = time.monotonic() + 10
+    health = read()
+    for _ in range(100):
+        if health.get("probe_refreshing") is not True:
+            break
+        if time.monotonic() + 0.1 >= deadline:
+            break
+        time.sleep(0.1)
+        health = read()
+    return health
+
+
 def _check_server(base_url: str, config_port: int) -> str:
     """Inspect the same loopback port used by regular client commands."""
     try:
@@ -164,7 +188,7 @@ def _check_server(base_url: str, config_port: int) -> str:
     if not port:
         raise SetupError("Set FIDELIS_PORT or COGITO_PORT to an integer from 1 through 65535.")
     try:
-        health = local_json(f"http://127.0.0.1:{port}/health")
+        health = settled_health(lambda: local_json(f"http://127.0.0.1:{port}/health"))
     except EndpointUnavailable:
         if type(config_port) is int and 0 < config_port <= 65535 and config_port != port:
             raise SetupError(
@@ -189,11 +213,13 @@ def _check_server(base_url: str, config_port: int) -> str:
             f"Use the {__version__} service with this client, or switch the client to the service's version."
         )
     if health.get("probe_refreshing") is True:
-        return f"Fidelis {version} is checking its store on port {port}. Run doctor again shortly."
-    if status == "degraded":
-        raise SetupError(
-            f"The Fidelis service on port {port} is degraded. Check Ollama and the server's log."
-        )
+        raise SetupError(f"Fidelis {version} is still checking its store on port {port}. Run doctor again shortly.")
+    problems = health_problems(health)
+    if problems or status == "degraded":
+        # Older services expose search error codes without recovery advice.
+        if not problems or not isinstance(health.get("problems"), list):
+            problems.append("Check Ollama and the server's log.")
+        raise SetupError(f"The Fidelis service on port {port} is degraded. " + " ".join(problems))
     if health.get("store_loaded") is False:
         return f"Fidelis {version} is listening on port {port}. The first memory request loads its store."
     if count < 0:

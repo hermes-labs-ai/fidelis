@@ -9,7 +9,14 @@ import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
+
 from fidelis.server import make_handler
+
+
+@pytest.fixture(autouse=True)
+def isolated_queue(tmp_path, monkeypatch):
+    monkeypatch.setenv("FIDELIS_QUEUE_DIR", str(tmp_path / "queue"))
 
 
 def _invoke_get(handler_cls: type, path: str) -> dict:

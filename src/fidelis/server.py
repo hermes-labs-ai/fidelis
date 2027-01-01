@@ -55,6 +55,7 @@ import os
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from stat import S_ISLNK
 
 from fidelis import __version__
 from fidelis.browse import get_record, recent_records, store_stats
@@ -83,12 +84,14 @@ from fidelis.degrade import (
     _queue_dir,
     configure_temporal,
     dead_count,
+    dead_letter_note,
     queued_count,
     reconcile_temporal_index,
     replay_queue,
     safe_add,
     temporal_enabled,
     temporal_index,
+    waiting_note,
 )
 from fidelis.embedding_windows import configure_ollama_embeddings
 from fidelis.evidence_status import (
@@ -140,6 +143,11 @@ from fidelis.temporal_recall import carry_payload, overfetch, parse_as_of, tempo
 
 logger = logging.getLogger("cogito.server")
 
+_QUEUE_DIRECTORY_FDS = (
+    os.listdir in os.supports_fd
+    and {os.open, os.access, os.stat} <= os.supports_dir_fd
+    and os.stat in os.supports_follow_symlinks
+)
 
 
 def _hit_id(hit) -> dict:
@@ -1155,8 +1163,8 @@ def make_handler(memory: object, cfg: dict) -> type:
         """Begin deep readiness off-path without delaying the real handler."""
         _start_health_refresh()
 
-    def _runtime_health() -> tuple[str, int, bool, str, float | None, bool]:
-        """Return cached readiness immediately and refresh stale data off-path."""
+    def _refresh_stale_health() -> None:
+        """Begin a stale readiness check before scanning the queue."""
         import time as _ht
         now = _ht.time()
         with _health_lock:
@@ -1164,7 +1172,11 @@ def make_handler(memory: object, cfg: dict) -> type:
             stale = now - ts >= _HEALTH_CACHE_TTL_SECS
         if stale:
             _start_health_refresh()
+
+    def _cached_health() -> tuple[str, int, bool, str, float | None, bool]:
+        """Include probes completed during this request without starting another."""
         with _health_lock:
+            now = time.time()
             current_ts = float(_health_cache["ts"])
             refreshing = bool(_health_cache["refreshing"])
             cached_status = str(_health_cache["status"])
@@ -1210,6 +1222,199 @@ def make_handler(memory: object, cfg: dict) -> type:
         except OSError:
             return None
 
+    def _health_inventory() -> dict:
+        """Read both counters as a pair. A retirement can change either directory."""
+        mismatch = {"queued": None, "dead_letter": None, "queue_changed": True}
+
+        def manager():
+            active = memory._memory if isinstance(memory, MemoryHolder) else memory
+            budget = getattr(active, "_fidelis_budget", None)
+            return budget if isinstance(budget, StoreBudget) else None
+
+        def metadata(path):
+            # Path.exists() can silently suppress permission errors.
+            try:
+                return path.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                return None
+
+        # A running store binds its queue at admission. Before that, take a
+        # single resolved path for this request, including both counters.
+        binding = manager()
+        try:
+            root = binding.queue if binding else _queue_dir().resolve()
+            original = binding.queue_identity if binding else metadata(root)
+        except (OSError, RuntimeError):
+            return mismatch
+        if binding and original is None:
+            return mismatch
+
+        def matches(path):
+            info = metadata(path)
+            if info is None:
+                return original is None
+            if S_ISLNK(info.st_mode):
+                info = path.stat()
+            return original is not None and os.path.samestat(info, original)
+
+        def same_queue():
+            try:
+                return manager() is binding and matches(root) and matches(_queue_dir())
+            except OSError:
+                return False
+
+        def stamp(fd):
+            info = os.fstat(fd)
+            return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns
+
+        def inventory_stamp(fd):
+            pending = stamp(fd)
+            writable = os.access(".", os.W_OK | os.X_OK, dir_fd=fd)
+            try:
+                child = os.open("dead", flags, dir_fd=fd)
+            except FileNotFoundError:
+                return pending, None, 0, writable
+            except OSError:
+                return pending, None, None, writable
+            try:
+                # A move can change only the dead directory, even when links
+                # make its count unknown both before and after the move.
+                retired = stamp(child)
+                try:
+                    count = dead_count(child)
+                except OSError:
+                    count = None
+                writable = writable and os.access(".", os.W_OK | os.X_OK, dir_fd=child)
+                return pending, retired, count, writable
+            finally:
+                os.close(child)
+
+        if not same_queue():
+            return mismatch
+        if original is None:
+            # A cold queue may not have been created yet. Follow its configured
+            # ancestors so a broken link is never mistaken for an empty store.
+            try:
+                for parent in _queue_dir().parents:
+                    if metadata(parent) is not None:
+                        if parent.is_dir() and os.access(parent, os.W_OK | os.X_OK):
+                            return {"queued": 0, "dead_letter": 0}
+                        break
+            except OSError:
+                return mismatch
+            return mismatch
+        if not _QUEUE_DIRECTORY_FDS or not hasattr(os, "O_DIRECTORY") or not hasattr(os, "O_NOFOLLOW"):
+            # Keep the previous best-effort path counts only when the platform
+            # lacks descriptor APIs. A failed descriptor check stays a failure.
+            result = {"queued": _health_queue_count(), "dead_letter": None}
+            folder = root / "dead"
+            try:
+                info = metadata(folder)
+                if not os.access(root, os.W_OK) or (info is not None and not os.access(folder, os.W_OK)):
+                    result["queue_read_only"] = True
+                if info is None or not S_ISLNK(info.st_mode):
+                    result["dead_letter"] = dead_count()
+            except OSError:
+                pass
+            return result if same_queue() else mismatch
+
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        try:
+            fd = os.open(root, flags)
+        except OSError:
+            return mismatch
+        try:
+            if not os.path.samestat(os.fstat(fd), original):
+                return mismatch
+            before = inventory_stamp(fd)
+            for _ in range(3):
+                try:
+                    queued = queued_count(fd)
+                except OSError:
+                    queued = None
+                after = inventory_stamp(fd)
+                if not same_queue():
+                    return mismatch
+                if before == after:
+                    result = {"queued": queued, "dead_letter": after[2]}
+                    if not after[3]:
+                        result["queue_read_only"] = True
+                    return result
+                before = after
+            return {"queued": None, "dead_letter": None, "inventory_changing": True}
+        except OSError:
+            return mismatch
+        finally:
+            os.close(fd)
+
+    def _readiness() -> dict:
+        """Share readiness between health and capabilities without booting a cold store."""
+        holder = isinstance(memory, MemoryHolder)
+        loaded = not holder or memory.ready
+        if loaded:
+            _refresh_stale_health()
+        state = _health_inventory()
+        problems = []
+        if holder:
+            state.update(store_loaded=loaded, write_available=loaded and memory.write_available)
+        if not loaded:
+            state.update(status="ok", read_ready=False, count=-1)
+            if memory.last_error is not None:
+                state["search_error"] = "The store could not be opened. Check the server's log."
+                problems.append(state["search_error"])
+        else:
+            status, count, search_ok, error, age, refreshing = _cached_health()
+            state.update(status=status, count=count, probe_age_s=age, probe_refreshing=refreshing)
+            if holder:
+                state["read_ready"] = count >= 0 and search_ok
+                if not state["write_available"]:
+                    problems.append("The store cannot accept notes right now. Check the server's log.")
+            if count < 0 and not refreshing:
+                problems.append("The store could not count saved notes. Check the server's log.")
+            if not search_ok:
+                state["search_error"] = error
+                if error != "initializing":
+                    problems.append({
+                        "refresh_start_failed": "The health check failed to start. Check the server's log.",
+                        "canonical_embedding_incompatible": "Vector search requires the original embedding model.",
+                    }.get(error, "A test search failed. Check Ollama and the server's log."))
+
+        queued, dead = state["queued"], state["dead_letter"]
+        if state.get("queue_read_only"):
+            state["write_available"] = False
+            problems.append("The queue or its dead folder is read-only. Check directory permissions.")
+        state["queue_only"] = (
+            state["status"] == "ok" and not problems
+            and None not in (queued, dead) and bool(queued or dead)
+        )
+        if state.get("queue_changed"):
+            state["write_available"] = False
+            problems.append(
+                "Cannot verify the active queue. Check the original FIDELIS_QUEUE_DIR and its access. "
+                "Restart the service after an intentional move."
+            )
+        elif state.get("inventory_changing"):
+            problems.append("The queue is changing. Check again shortly for a count.")
+        else:
+            if None in (queued, dead):
+                state["write_available"] = False
+            if queued is None:
+                problems.append("The queue cannot be read reliably. Check permissions and unfinished moves.")
+            elif queued:
+                problems.append(waiting_note(queued))
+            if dead is None:
+                problems.append(
+                    "Records for notes that could not be saved cannot be read reliably. "
+                    "Check access and unfinished moves in the queue's dead folder."
+                )
+            elif dead:
+                state["dead_letter_note"] = dead_letter_note(dead)
+                problems.append(state["dead_letter_note"])
+        state["problems"] = problems
+        if problems:
+            state["status"] = "degraded"
+        return state
+
     class Handler(BaseHTTPRequestHandler):
         prime_health = staticmethod(_prime_health)
         invalidate_health_cache = staticmethod(_invalidate_health_cache)
@@ -1243,18 +1448,7 @@ def make_handler(memory: object, cfg: dict) -> type:
 
         def do_GET(self):
             if isinstance(memory, MemoryHolder) and not memory.ready:
-                if self.path == "/health":
-                    self._json({
-                        "status": "degraded" if memory.last_error else "ok",
-                        "count": -1, "queued": _health_queue_count(),
-                        "index_lag": None,
-                        "version": __version__, "store_loaded": False,
-                        "read_ready": False, "write_available": False,
-                        "calibrated": bool(cfg.get("vocab_map")),
-                        "snapshot": _snapshot_path(cfg).exists(),
-                    })
-                    return
-                if self.path not in ("/live", "/snapshot", "/capabilities"):
+                if self.path not in ("/live", "/snapshot", "/capabilities", "/health"):
                     try:
                         memory.get()
                     except Exception:
@@ -1273,44 +1467,22 @@ def make_handler(memory: object, cfg: dict) -> type:
                         "version": __version__,
                     })
                 elif self.path == "/health":
-                    # Read count directly from chroma. Previous code used
-                    # get_all with top_k=10000 which (a) silently capped the
-                    # reported count at 10000 and (b) hammered Ollama on
-                    # every probe. mem0 2.0's ChromaDB wrapper exposes the
-                    # underlying chromadb.Collection as `.collection`; its
-                    # `.count()` is O(1).
-                    status, count, search_ok, search_err, probe_age, refreshing = _runtime_health()
-                    snap_path = _snapshot_path(cfg)
-                    payload = {
-                        "status": status,
-                        "count": count,
-                        "queued": _health_queue_count(),
-                        "index_lag": _cached_index_lag(),
-                        "probe_age_s": probe_age,
-                        "probe_refreshing": refreshing,
-                        "version": __version__,
-                        "cogito_hermeneutics": {
+                    payload = _readiness()
+                    payload.update(
+                        version=__version__,
+                        calibrated=bool(cfg.get("vocab_map")),
+                        snapshot=_snapshot_path(cfg).exists(),
+                        index_lag=None,
+                    )
+                    if payload.get("store_loaded") is not False:
+                        payload["index_lag"] = _cached_index_lag()
+                        payload["cogito_hermeneutics"] = {
                             "name": HERMENEUTICS_ENGINE,
                             "version": HERMENEUTICS_VERSION,
                             "active": True,
                             "feature_flags": QualityFlags.from_environment().to_dict(),
-                        },
-                        "calibrated": bool(cfg.get("vocab_map")),
-                        "snapshot": snap_path.exists(),
-                    }
-                    if isinstance(memory, MemoryHolder):
-                        payload["store_loaded"] = memory.ready
-                        payload["read_ready"] = memory.ready and count >= 0 and search_ok
-                        payload["write_available"] = memory.write_available
-                        if not memory.write_available:
-                            payload["status"] = "degraded"
-                    if payload["queued"] is None:
-                        payload["status"] = "degraded"
-                    payload["capabilities"] = _runtime_capabilities(
-                        str(payload["status"])
-                    )
-                    if not search_ok:
-                        payload["search_error"] = search_err
+                        }
+                        payload["capabilities"] = _runtime_capabilities(payload["status"])
                     self._json(payload)
                 elif self.path == "/seed-destination":
                     active = memory.get_for_write() if isinstance(memory, MemoryHolder) else memory
@@ -1323,8 +1495,7 @@ def make_handler(memory: object, cfg: dict) -> type:
                             "user_id": user_id,
                         })
                 elif self.path == "/capabilities":
-                    readiness, _, _, _, _, _ = _runtime_health()
-                    self._json(_runtime_capabilities(readiness))
+                    self._json(_runtime_capabilities(_readiness()["status"]))
                 elif self.path == "/snapshot":
                     text = _read_snapshot(cfg)
                     if text is None:
@@ -1345,8 +1516,7 @@ def make_handler(memory: object, cfg: dict) -> type:
                     # count/search and must never be slowed down or risk a
                     # regression from stats logic sharing its code path.
                     stats = store_stats(memory, temporal_index())  # type: ignore
-                    stats["queued"] = queued_count()
-                    stats["dead_letter"] = dead_count()
+                    stats.update(_health_inventory())
                     self._json(stats)
                 else:
                     self._json({"error": "not found"}, 404)

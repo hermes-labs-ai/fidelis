@@ -210,6 +210,12 @@ class StoreBudget:
         # A whole-store backup carries this identity to its restored path.
         # Paths alone would strand its previously admitted queue sources.
         with self.locked():
+            # Health must distinguish this queue from a replacement at the
+            # same path. Failure to sample it does not change admission.
+            try:
+                self.queue_identity = self.queue.stat()
+            except OSError:
+                self.queue_identity = None
             identity_path = self.root / ".fidelis-store-id"
             if identity_path.is_symlink() or (identity_path.exists() and not identity_path.is_file()):
                 raise BudgetUnavailable("store identity must be a regular metadata file")

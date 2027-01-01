@@ -11,7 +11,7 @@
   searches. A failed search with no hits exits 1, including with `--raw`,
   which still prints the JSON response. Use `get` for full source details.
 - Explain unknown counts during startup and refresh in CLI and MCP health
-  output. The HTTP fields are unchanged.
+  output.
 - Add a [Python citation example](examples/cite_decision.py) for the 0.3.0
   service and clarify correction IDs and HTTP result limits.
 - When the MCP bridge cannot reach the Fidelis service, show how to check
@@ -23,6 +23,11 @@
   ferry.
 - Test queued writes across a server restart with a local embedding service
   and a separate temporary store.
+- Make `health` and `doctor` exit 1 when a service check stays degraded or
+  unfinished. Show the reported reasons in CLI and MCP health output.
+- Report waiting notes, dead letters and unreadable queues in service
+  health. Keep `watch` importing when only a small backlog or a retained
+  dead letter needs attention.
 
 ## 0.3.0
 

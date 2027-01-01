@@ -1473,7 +1473,7 @@ def _tool_health(arguments: dict) -> str:
     """fidelis_health (PACKET F3): up/down plus F2c store-wide stats in one
     call. `calibrated`/`snapshot` are dropped from this rendering -- testers
     could not interpret them and no agent decision depends on them (T4)."""
-    from fidelis.diagnostics import format_health_count
+    from fidelis.diagnostics import format_health_count, health_problems
 
     res = _http_get("/health")
     if res.get("error"):
@@ -1482,19 +1482,26 @@ def _tool_health(arguments: dict) -> str:
         f"status: {res.get('status')} | memories: {format_health_count(res)} | "
         f"version: {res.get('version')}"
     )
+    line1 += "".join(f"\nproblem: {problem}" for problem in health_problems(res))
     stats = _http_get("/stats")
+
+    def inventory(key):
+        value = res.get(key, stats.get(key))
+        return value if type(value) is int and value >= 0 else "unknown"
+
+    counts = f"queued: {inventory('queued')} | dead_letter: {inventory('dead_letter')}"
     if stats.get("http_status") == 404:
         return (
-            f"{line1}\nstats: unavailable on this service | queued: {res.get('queued', 0)}\n"
+            f"{line1}\nstats: unavailable on this service | {counts}\n"
             "Use a time-aware Fidelis server for temporal tools and check FIDELIS_PORT."
         )
     if stats.get("error") or stats.get("index") == "unavailable":
-        return f"{line1}\nstats: unavailable | queued: {res.get('queued', 0)}"
+        return f"{line1}\nstats: unavailable | {counts}"
     line2 = (
         f"current: {stats.get('current')} | superseded: {stats.get('superseded')} | "
         f"expired: {stats.get('expired')} | not_yet_valid: {stats.get('not_yet_valid')} | "
         f"no_recorded_at: {stats.get('no_recorded_at')} | "
-        f"queued: {stats.get('queued')} | dead_letter: {stats.get('dead_letter')}"
+        f"{counts}"
     )
     return f"{line1}\n{line2}"
 
