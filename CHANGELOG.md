@@ -28,6 +28,8 @@
 - Report waiting notes, dead letters and unreadable queues in service
   health. Keep `watch` importing when only a small backlog or a retained
   dead letter needs attention.
+- Recheck fully verified corrections after embedding. A live `/store`
+  request stops if a target has changed or cannot be read again.
 
 ## 0.3.0
 

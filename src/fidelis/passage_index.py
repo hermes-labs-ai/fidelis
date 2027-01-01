@@ -78,13 +78,22 @@ class ExistingRecords:
     payloads: dict[str, dict]
 
 
+_IDENTITY_FIELDS = (
+    "data", "user_id", PAYLOAD_FIELD, LEGACY_PAYLOAD_FIELD, *_SOURCE_FIELDS,
+    "event_at", "valid_from", "valid_to", "supersedes_json",
+)
+
+
+def record_digest(payload: dict) -> str:
+    """Snapshot the declared evidence before a dependency call."""
+    from fidelis.budget import _hash
+
+    return _hash({key: payload.get(key) for key in _IDENTITY_FIELDS})
+
+
 def same_record_payload(current: dict, expected: dict) -> bool:
     """Recognize immutable raw evidence and caller-declared applicability."""
-    keys = (
-        "data", "user_id", PAYLOAD_FIELD, LEGACY_PAYLOAD_FIELD, *_SOURCE_FIELDS,
-        "event_at", "valid_from", "valid_to", "supersedes_json",
-    )
-    return all(current.get(key) == expected.get(key) for key in keys)
+    return all(current.get(key) == expected.get(key) for key in _IDENTITY_FIELDS)
 
 
 class DenseCoverage:
