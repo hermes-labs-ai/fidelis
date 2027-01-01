@@ -570,6 +570,46 @@ def test_live_correction_keeps_initial_store_outage_path(live_memory, explicit, 
     assert record["metadata"]["_pending_supersedes_check"] == targets
 
 
+@pytest.mark.parametrize("live_memory", ["managed"], indirect=True)
+@pytest.mark.parametrize("targets", [["A", "B"], ["B", "A"]])
+@pytest.mark.parametrize("explicit", [False, True])
+def test_live_correction_queues_before_embedding_on_one_timeout(live_memory, targets, explicit):
+    from unittest.mock import Mock
+
+    store = live_memory.vector_store
+    store.rows["A"] = {"data": TEXT_A, "user_id": USER}
+    store.rows["B"] = {"data": TEXT_B, "user_id": USER}
+    get = store.get
+    recovered = False
+
+    def read(key):
+        nonlocal recovered
+        if key == "A" and not recovered:
+            recovered = True
+            store.rows["B"]["data"] = "Changed during the outage"
+            raise TimeoutError
+        return get(key)
+
+    store.get = read
+    manager = live_memory._fidelis_budget
+    manager.pending_normal = Mock(wraps=manager.pending_normal)
+    live_memory.embedding_model.embed = Mock(wraps=live_memory.embedding_model.embed)
+    store.insert = Mock(wraps=store.insert)
+
+    result = safe_add(live_memory, TEXT_C, USER, kind="store", record_id="fix" if explicit else None,
+                      metadata={"supersedes": targets})
+    assert recovered and store.get("A").payload["data"] == TEXT_A
+    assert result["status"] == "queued"
+    live_memory.embedding_model.embed.assert_not_called()
+    manager.pending_normal.assert_not_called()
+    store.insert.assert_not_called()
+    path, = degrade._queue_dir().glob("*.json")
+    record = json.loads(path.read_text())
+    assert record["id"] == result["id"]
+    assert (record["id"] == "fix") == explicit
+    assert record["metadata"]["_pending_supersedes_check"] == targets
+
+
 def test_live_correction_returns_503_on_lost_readback(harness, monkeypatch):
     target = harness.store_ok(TEXT_A)["id"]
     store = harness.memory.vector_store
