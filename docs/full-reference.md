@@ -126,8 +126,12 @@ during replay.
 **Unreleased live correction checks.** When `/store` verifies every target
 before embedding, it checks the same user's evidence again before insertion.
 Changed or missing evidence, or an unavailable second read, returns 503
-with `budget_unavailable`. This check adds no queue entry. Read the target
+with `budget_unavailable`. This check adds no queue entry. Read each target
 again before retrying.
+
+Plain SDK corrections need a writable queue directory that supports file
+locking. If the admission lock is unavailable, the SDK rejects the write
+with `budget_unavailable`. Restore queue access before trying again.
 
 This check covers live writes. It does not change initial lookup outages,
 queued replay or the behavior of adapters that write outside the admission

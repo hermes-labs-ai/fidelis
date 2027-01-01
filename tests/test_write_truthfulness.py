@@ -35,6 +35,7 @@ import threading
 import urllib.error
 import urllib.request
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -574,8 +575,6 @@ def test_live_correction_keeps_initial_store_outage_path(live_memory, explicit, 
 @pytest.mark.parametrize("targets", [["A", "B"], ["B", "A"]])
 @pytest.mark.parametrize("explicit", [False, True])
 def test_live_correction_queues_before_embedding_on_one_timeout(live_memory, targets, explicit):
-    from unittest.mock import Mock
-
     store = live_memory.vector_store
     store.rows["A"] = {"data": TEXT_A, "user_id": USER}
     store.rows["B"] = {"data": TEXT_B, "user_id": USER}
@@ -628,6 +627,23 @@ def test_live_correction_returns_503_on_lost_readback(harness, monkeypatch):
     status, body = harness.store(TEXT_B, supersedes=[target])
     assert status == 503 and body["reason"] == "budget_unavailable"
     assert harness.count() == 1 and not harness.queue_files()
+
+
+@pytest.mark.parametrize("live_memory", ["plain"], indirect=True)
+@pytest.mark.parametrize("explicit", [False, True])
+def test_live_correction_requires_lock_support(live_memory, explicit, monkeypatch):
+    store = live_memory.vector_store
+    store.rows["A"] = {"data": TEXT_A, "user_id": USER}
+    lock = Mock()
+    lock.acquire.side_effect = NotImplementedError
+    monkeypatch.setattr(degrade, "FileLock", lambda path: lock, raising=False)
+
+    result = safe_add(live_memory, TEXT_B, USER, kind="store", record_id="fix" if explicit else None,
+                      metadata={"supersedes": ["A"]})
+    lock.acquire.assert_called_once_with()
+    assert result["status"] == "rejected" and result["reason"] == "budget_unavailable"
+    assert set(store.rows) == {"A"}
+    assert not list(degrade._queue_dir().glob("*.json"))
 
 
 def test_live_correction_lock_failure_is_not_an_outage_retry(tmp_path, monkeypatch):
