@@ -640,10 +640,30 @@ def test_live_correction_requires_lock_support(live_memory, explicit, monkeypatc
 
     result = safe_add(live_memory, TEXT_B, USER, kind="store", record_id="fix" if explicit else None,
                       metadata={"supersedes": ["A"]})
-    lock.acquire.assert_called_once_with()
+    lock.acquire.assert_called_once_with(timeout=5)
     assert result["status"] == "rejected" and result["reason"] == "budget_unavailable"
     assert set(store.rows) == {"A"}
     assert not list(degrade._queue_dir().glob("*.json"))
+
+
+@pytest.mark.parametrize("live_memory", ["plain"], indirect=True)
+@pytest.mark.parametrize("explicit", [False, True])
+def test_live_correction_bounds_admission_wait(live_memory, explicit):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from filelock import FileLock
+
+    store = live_memory.vector_store
+    store.rows["A"] = {"data": TEXT_A, "user_id": USER}
+    queue = degrade._ensure_queue()
+    options = {"kind": "store", "record_id": "fix" if explicit else None, "metadata": {"supersedes": ["A"]}}
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with FileLock(str(queue / ".admission.lock")):
+            pending = pool.submit(safe_add, live_memory, TEXT_B, USER, **options)
+            result = pending.result(timeout=10)
+            assert result["status"] == "rejected" and result["reason"] == "budget_unavailable"
+            assert set(store.rows) == {"A"} and not list(queue.glob("*.json"))
+    assert safe_add(live_memory, TEXT_B, USER, **options)["status"] == "stored"
 
 
 def test_live_correction_lock_failure_is_not_an_outage_retry(tmp_path, monkeypatch):

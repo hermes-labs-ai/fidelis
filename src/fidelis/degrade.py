@@ -468,7 +468,7 @@ def _confirm(store, proofs):
 def _live_admission():
     """Lock a plain correction without turning lock failure into another enqueue."""
     try:
-        return FileLock(str(_ensure_queue() / ".admission.lock")).acquire()
+        return FileLock(str(_ensure_queue() / ".admission.lock")).acquire(timeout=5)
     except (OSError, NotImplementedError) as exc:
         raise BudgetHeld("correction admission unavailable") from exc
 

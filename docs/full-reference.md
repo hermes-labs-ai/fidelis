@@ -130,8 +130,9 @@ with `budget_unavailable`. This check adds no queue entry. Read each target
 again before retrying.
 
 Plain SDK corrections need a writable queue directory that supports file
-locking. If the admission lock is unavailable, the SDK rejects the write
-with `budget_unavailable`. Restore queue access before trying again.
+locking. If the lock is unavailable or remains busy for five seconds,
+the SDK rejects the write with `budget_unavailable`. Check queue access
+and read the targets before trying again.
 
 This check covers live writes. It does not change initial lookup outages,
 queued replay or the behavior of adapters that write outside the admission
