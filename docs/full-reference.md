@@ -122,6 +122,25 @@ the accepted validity dates, supersession links, and source. With
 keeps queued dates and supersession declarations pending until temporal
 writes are enabled. A queued source-only write preserves its source
 during replay.
+
+**Unreleased live correction checks.** When `/store` verifies every target
+before embedding, it checks the same user's evidence again before insertion.
+Changed or missing evidence, or an unavailable second read, returns 503
+with `budget_unavailable`. This check adds no queue entry. Read each target
+again before retrying.
+
+Plain SDK corrections need a writable queue directory that supports file
+locking. If the lock is unavailable or remains busy for five seconds,
+the SDK rejects the write with `budget_unavailable`. Check queue access
+and read the targets before trying again. A lock release warning leaves
+the write result intact. Check that result before resending a correction.
+Restart the writer if the lock remains stuck.
+
+This check covers live writes. It does not change initial lookup outages,
+queued replay or the behavior of adapters that write outside the admission
+lock. In particular, a plain SDK adapter can still insert after a failed
+first lookup if the backend accepts the insert.
+
 Memory operations can return 503 when the backing store cannot load.
 Health and discovery remain available.
 

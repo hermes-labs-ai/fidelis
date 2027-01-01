@@ -35,6 +35,7 @@ import threading
 import urllib.error
 import urllib.request
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -476,3 +477,260 @@ def test_store_id_argument_honoured_with_relation_envelopes_is_not_flagged(harne
 def test_store_without_id_argument_never_flagged(harness):
     body = harness.store_ok(TEXT_A)
     assert "id_ignored" not in body
+
+
+@pytest.fixture(params=["plain", "managed"])
+def live_memory(request, tmp_path, monkeypatch):
+    from fidelis import budget
+    from tests.test_store_budget import Embedder, Store
+
+    queue = tmp_path / "queue"
+    monkeypatch.setenv("FIDELIS_QUEUE_DIR", str(queue))
+    monkeypatch.setenv("COGITO_TEMPORAL_V1", "1")
+    monkeypatch.setenv(FEATURE_ENV, "1")
+    monkeypatch.setattr(degrade, "_temporal_index", None)
+    memory = SimpleNamespace(embedding_model=Embedder(), vector_store=Store())
+    if request.param == "managed":
+        budget.configure(memory, {"store_path": str(tmp_path / "store"), "max_records": 10}, queue)
+    return memory
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+@pytest.mark.parametrize("change", [
+    "replace", "delete", "foreign", "provenance", "unreadable", "unchanged", "other-field", "opaque",
+])
+def test_live_correction_rechecks_all_targets(live_memory, explicit, change):
+    memory = live_memory
+    store = memory.vector_store
+    for key in ("A", "B"):
+        store.rows[key] = {"user_id": USER, "data": "Original " + key, "source": True}
+
+    if change == "opaque":
+        store.rows["A"]["source"] = object()
+
+    def embed(*args, **kwargs):
+        if change == "replace":
+            store.rows["A"]["data"] = "Replacement"
+        elif change == "delete":
+            del store.rows["B"]
+        elif change == "foreign":
+            store.rows["B"]["user_id"] = "another user"
+        elif change == "provenance":
+            store.rows["A"]["source"] = 1
+        elif change == "unreadable":
+            get = store.get
+
+            def fail_second(key):
+                if key == "B":
+                    raise TimeoutError
+                return get(key)
+
+            store.get = fail_second
+        elif change == "other-field":
+            store.rows["A"]["recorded_at"] = "2026-02-01T00:00:00Z"
+        return [1.0, 0.0, 0.0]
+
+    memory.embedding_model.embed = embed
+    result = safe_add(memory, "Correction", USER, kind="store", record_id="fix" if explicit else None,
+                      metadata={"supersedes": ["A", "B"]})
+    if change in {"unchanged", "other-field"}:
+        assert result["status"] == "stored" and result["supersedes"] == ["A", "B"]
+        assert store.rows[result["id"]]["data"] == "Correction"
+        assert (result["id"] == "fix") == explicit
+    else:
+        assert result["status"] == "rejected" and result["reason"] == "budget_unavailable"
+        assert set(store.rows) <= {"A", "B"}
+    assert not list(degrade._queue_dir().glob("*.json"))
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+@pytest.mark.parametrize("targets", [["A"], ["A", "B"], ["B", "A"]])
+def test_live_correction_keeps_initial_store_outage_path(live_memory, explicit, targets):
+    store = live_memory.vector_store
+    store.rows["B"] = {"user_id": USER, "data": "Earlier target"}
+    get = store.get
+    connected = True
+
+    def offline(*args, **kwargs):
+        raise ConnectionError("storage unavailable")
+
+    def read(key):
+        nonlocal connected
+        if key == "A":
+            connected = False
+        return get(key) if connected else offline()
+
+    store.get, store.insert = read, offline
+    result = safe_add(live_memory, "Correction", USER, kind="store", record_id="fix" if explicit else None,
+                      metadata={"supersedes": targets})
+    assert result["status"] == "queued" and list(store.rows) == ["B"]
+    path, = degrade._queue_dir().glob("*.json")
+    record = json.loads(path.read_text())
+    assert record["id"] == result["id"]
+    assert (record["id"] == "fix") == explicit
+    assert record["metadata"]["_pending_supersedes_check"] == targets
+
+
+@pytest.mark.parametrize("live_memory", ["managed"], indirect=True)
+@pytest.mark.parametrize("targets", [["A", "B"], ["B", "A"]])
+@pytest.mark.parametrize("explicit", [False, True])
+def test_live_correction_queues_before_embedding_on_one_timeout(live_memory, targets, explicit):
+    store = live_memory.vector_store
+    store.rows["A"] = {"data": TEXT_A, "user_id": USER}
+    store.rows["B"] = {"data": TEXT_B, "user_id": USER}
+    get = store.get
+    recovered = False
+
+    def read(key):
+        nonlocal recovered
+        if key == "A" and not recovered:
+            recovered = True
+            store.rows["B"]["data"] = "Changed during the outage"
+            raise TimeoutError
+        return get(key)
+
+    store.get = read
+    manager = live_memory._fidelis_budget
+    manager.pending_normal = Mock(wraps=manager.pending_normal)
+    live_memory.embedding_model.embed = Mock(wraps=live_memory.embedding_model.embed)
+    store.insert = Mock(wraps=store.insert)
+
+    result = safe_add(live_memory, TEXT_C, USER, kind="store", record_id="fix" if explicit else None,
+                      metadata={"supersedes": targets})
+    assert recovered and store.get("A").payload["data"] == TEXT_A
+    assert result["status"] == "queued"
+    live_memory.embedding_model.embed.assert_not_called()
+    manager.pending_normal.assert_not_called()
+    store.insert.assert_not_called()
+    path, = degrade._queue_dir().glob("*.json")
+    record = json.loads(path.read_text())
+    assert record["id"] == result["id"]
+    assert (record["id"] == "fix") == explicit
+    assert record["metadata"]["_pending_supersedes_check"] == targets
+
+
+def test_live_correction_returns_503_on_lost_readback(harness, monkeypatch):
+    target = harness.store_ok(TEXT_A)["id"]
+    store = harness.memory.vector_store
+    get = store.get
+    checked = False
+
+    def read_once(key):
+        nonlocal checked
+        if key == target:
+            if checked:
+                raise TimeoutError("unavailable")
+            checked = True
+        return get(key)
+
+    monkeypatch.setattr(store, "get", read_once)
+    status, body = harness.store(TEXT_B, supersedes=[target])
+    assert status == 503 and body["reason"] == "budget_unavailable"
+    assert harness.count() == 1 and not harness.queue_files()
+
+
+@pytest.mark.parametrize("live_memory", ["plain"], indirect=True)
+@pytest.mark.parametrize("explicit", [False, True])
+def test_live_correction_requires_lock_support(live_memory, explicit, monkeypatch):
+    store = live_memory.vector_store
+    store.rows["A"] = {"data": TEXT_A, "user_id": USER}
+    lock = Mock()
+    lock.acquire.side_effect = NotImplementedError
+    monkeypatch.setattr(degrade, "FileLock", lambda path: lock, raising=False)
+
+    result = safe_add(live_memory, TEXT_B, USER, kind="store", record_id="fix" if explicit else None,
+                      metadata={"supersedes": ["A"]})
+    lock.acquire.assert_called_once_with(timeout=5)
+    assert result["status"] == "rejected" and result["reason"] == "budget_unavailable"
+    assert set(store.rows) == {"A"}
+    assert not list(degrade._queue_dir().glob("*.json"))
+
+
+@pytest.mark.parametrize("live_memory", ["plain"], indirect=True)
+@pytest.mark.parametrize("explicit", [False, True])
+def test_live_correction_bounds_admission_wait(live_memory, explicit):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from filelock import FileLock
+
+    store = live_memory.vector_store
+    store.rows["A"] = {"data": TEXT_A, "user_id": USER}
+    queue = degrade._ensure_queue()
+    options = {"kind": "store", "record_id": "fix" if explicit else None, "metadata": {"supersedes": ["A"]}}
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with FileLock(str(queue / ".admission.lock")):
+            pending = pool.submit(safe_add, live_memory, TEXT_B, USER, **options)
+            result = pending.result(timeout=10)
+            assert result["status"] == "rejected" and result["reason"] == "budget_unavailable"
+            assert set(store.rows) == {"A"} and not list(queue.glob("*.json"))
+    assert safe_add(live_memory, TEXT_B, USER, **options)["status"] == "stored"
+
+
+@pytest.mark.parametrize("live_memory", ["plain"], indirect=True)
+@pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.parametrize("expected", ["stored", "rejected", "queued"])
+@pytest.mark.parametrize("timing", ["before", "after"])
+def test_live_correction_preserves_outcome_on_release_error(
+    live_memory, explicit, expected, timing, monkeypatch, caplog,
+):
+    from filelock import FileLock
+
+    store = live_memory.vector_store
+    store.rows["A"] = {"data": TEXT_A, "user_id": USER}
+    queue = degrade._ensure_queue()
+    lock = FileLock(str(queue / ".admission.lock"))
+    release = lock.release
+    failed = False
+
+    def fail_release():
+        nonlocal failed
+        if failed:
+            return release()
+        failed = True
+        if timing == "after":
+            release()
+        raise OSError("private lock details")
+
+    monkeypatch.setattr(lock, "release", fail_release)
+    monkeypatch.setattr(degrade, "FileLock", lambda path: lock, raising=False)
+    if expected == "rejected":
+        def replace(*args, **kwargs):
+            store.rows["A"]["data"] = TEXT_C
+            return [1.0, 0.0, 0.0]
+        live_memory.embedding_model.embed = replace
+    elif expected == "queued":
+        store.insert = Mock(side_effect=ConnectionError("insert unavailable"))
+
+    result = safe_add(live_memory, TEXT_B, USER, kind="store", record_id="fix" if explicit else None,
+                      metadata={"supersedes": ["A"]})
+    assert result["status"] == expected
+    assert set(store.rows) == ({"A", result["id"]} if expected == "stored" else {"A"})
+    files = list(queue.glob("*.json"))
+    if expected == "queued":
+        assert len(files) == 1 and json.loads(files[0].read_text())["id"] == result["id"]
+        assert "insert unavailable" in result["reason"]
+    else:
+        assert not files
+    with FileLock(str(queue / ".admission.lock")).acquire(timeout=0):
+        assert not lock.is_locked
+    assert "correction lock release failed" in caplog.text
+    assert "private lock details" not in caplog.text + str(result)
+
+
+def test_live_correction_lock_failure_is_not_an_outage_retry(tmp_path, monkeypatch):
+    from tests.test_store_budget import Embedder, Store
+
+    monkeypatch.setenv("COGITO_TEMPORAL_V1", "1")
+    monkeypatch.setenv("FIDELIS_QUEUE_DIR", str(tmp_path / "queue"))
+    monkeypatch.setattr(degrade, "_temporal_index", None)
+    memory = SimpleNamespace(embedding_model=Embedder(), vector_store=Store())
+    memory.vector_store.rows["A"] = {"data": TEXT_A, "user_id": USER}
+
+    def denied(*args, **kwargs):
+        raise PermissionError
+
+    monkeypatch.setattr(degrade, "FileLock", denied, raising=False)
+    result = safe_add(memory, TEXT_B, USER, kind="store", metadata={"supersedes": ["A"]})
+    assert result["status"] == "rejected" and result["reason"] == "budget_unavailable"
+    assert list(memory.vector_store.rows) == ["A"]
+    assert not list(degrade._queue_dir().glob("*.json"))

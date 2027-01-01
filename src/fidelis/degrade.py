@@ -11,14 +11,18 @@ session of memory was silently lost. The Hermes Seal v1 made this gap explicit.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import time
 import uuid
 from collections.abc import Mapping
+from contextlib import contextmanager, nullcontext, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from stat import S_ISREG
+
+from filelock import FileLock
 
 from fidelis import write_gate
 from fidelis.budget import (
@@ -36,7 +40,7 @@ from fidelis.budget import (
     rejection,
 )
 from fidelis.embedding_windows import WindowVector
-from fidelis.passage_index import ExistingRecords, RecordIDConflict, passage_index, same_record_payload
+from fidelis.passage_index import ExistingRecords, RecordIDConflict, passage_index, record_digest, same_record_payload
 from fidelis.relation_envelope import (
     TRANSPORT_FIELDS_FIELD,
     ingestion_payload,
@@ -104,7 +108,7 @@ def _declared_temporal(metadata: Mapping[str, object] | None) -> dict[str, objec
 
 
 def _supersedes_targets_exist(
-    memory, user_id: str, ids: list[str],
+    memory, user_id: str, ids: list[str], *, observed=None,
 ) -> tuple[list[str], list[str]]:
     """``(unknown_ids, already_superseded_ids)`` for a declared ``supersedes``
     list, checked against the SAME user's records only (docs/TIME-AWARE-SPEC.md).
@@ -128,6 +132,11 @@ def _supersedes_targets_exist(
         if not payload.get("data") or payload.get("user_id") != user_id:
             unknown.append(target_id)
             continue
+        if observed is not None:
+            try:
+                observed[target_id] = record_digest(payload)
+            except (TypeError, ValueError, OverflowError, RecursionError):
+                observed[target_id] = None  # Unverifiable payloads cannot match.
         if _temporal_index is not None:
             try:
                 if _temporal_index.is_superseded(target_id):
@@ -144,6 +153,7 @@ def _pre_write(
     *,
     memory,
     user_id: str,
+    observed: dict | None = None,
 ) -> tuple[dict | None, dict[str, str], list[str] | None, list[str]]:
     """Gate and validate a write BEFORE any dependency call.
 
@@ -190,7 +200,7 @@ def _pre_write(
     if supersedes_json:
         ids = json.loads(supersedes_json)
         try:
-            unknown, already_superseded = _supersedes_targets_exist(memory, user_id, ids)
+            unknown, already_superseded = _supersedes_targets_exist(memory, user_id, ids, observed=observed)
         except Exception:  # noqa: fail-open -- store unavailable; re-verify on replay
             pending_check = ids
         else:
@@ -446,6 +456,36 @@ def _usable_extracted_memories(result) -> list[str]:
     return extracted
 
 
+def _confirm(store, proofs):
+    """Recheck target identity under admission, after embedding."""
+    try:
+        if all(record_digest(_get(store, key).payload) == proof for key, proof in proofs.items()):
+            return
+    except Exception:
+        pass
+    raise BudgetHeld("recheck correction targets")
+
+
+@contextmanager
+def _live_admission():
+    """Lock a plain correction without turning lock failure into another enqueue."""
+    try:
+        lock = FileLock(str(_ensure_queue() / ".admission.lock"))
+        lock.acquire(timeout=5)
+    except (OSError, NotImplementedError) as exc:
+        raise BudgetHeld("correction admission unavailable") from exc
+    try:
+        yield
+    finally:
+        # Unlocking cannot undo a commit or turn a refusal into a queue request.
+        try:
+            lock.release()
+        except (OSError, NotImplementedError):
+            logging.getLogger(__name__).warning("correction lock release failed")
+            if lock.is_locked:
+                with suppress(OSError, NotImplementedError):
+                    lock.release()
+
 
 def safe_add(
     memory,
@@ -480,9 +520,10 @@ def safe_add(
     requested_id = record_id if relation_enabled else None
     managed_passages = passage_index(source_memory) if requested_id and audit is not None else None
     store_mid = record_id if relation_enabled and record_id else str(uuid.uuid4())
+    proofs = {}
     rejected, temporal_fields, pending_supersedes_check, already_superseded = _pre_write(
         text, metadata, store_mid if kind == "store" else None,
-        memory=memory, user_id=user_id,
+        memory=memory, user_id=user_id, observed=proofs if kind == "store" else None,
     )
     if rejected is not None:
         return rejected
@@ -497,7 +538,7 @@ def safe_add(
                     )
                 audit.on_insert = lambda rid: _index_write(rid, temporal_fields)
                 audit.pending_check = lambda: budget.pending_normal(
-                    text, user_id, queue_metadata, requested_id, store=audit.inner,
+                    text, user_id, queue_metadata, requested_id, store=audit.inner, proofs=proofs,
                 )
             duplicate_of = None
             if requested_id is None or (audit is not None and not managed_passages):
@@ -519,11 +560,13 @@ def safe_add(
                 # Exact legacy payload when the feature is disabled.
                 payload = {"data": text, "user_id": user_id}
             payload.update(temporal_fields)
-            inserted = memory.vector_store.insert(
-                vectors=[vector],
-                payloads=[payload],
-                ids=[mid],
-            )
+            store = memory.vector_store
+            # A partial initial lookup still follows the existing outage path.
+            check = audit is None and not pending_supersedes_check and bool(proofs)
+            with _live_admission() if check else nullcontext():
+                if check:
+                    _confirm(store, proofs)
+                inserted = store.insert(vectors=[vector], payloads=[payload], ids=[mid])
             result = {"status": "stored", "id": mid, "extracted": [text]}
             if isinstance(vector, WindowVector) and passage_index(source_memory) is not None:
                 result["embedding_coverage"] = "verified_at_write"
