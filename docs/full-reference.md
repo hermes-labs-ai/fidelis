@@ -132,7 +132,9 @@ again before retrying.
 Plain SDK corrections need a writable queue directory that supports file
 locking. If the lock is unavailable or remains busy for five seconds,
 the SDK rejects the write with `budget_unavailable`. Check queue access
-and read the targets before trying again.
+and read the targets before trying again. A lock release warning leaves
+the write result intact. Check that result before resending a correction.
+Restart the writer if the lock remains stuck.
 
 This check covers live writes. It does not change initial lookup outages,
 queued replay or the behavior of adapters that write outside the admission

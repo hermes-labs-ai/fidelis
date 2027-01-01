@@ -11,12 +11,13 @@ session of memory was silently lost. The Hermes Seal v1 made this gap explicit.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import time
 import uuid
 from collections.abc import Mapping
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from stat import S_ISREG
@@ -465,12 +466,25 @@ def _confirm(store, proofs):
     raise BudgetHeld("recheck correction targets")
 
 
+@contextmanager
 def _live_admission():
     """Lock a plain correction without turning lock failure into another enqueue."""
     try:
-        return FileLock(str(_ensure_queue() / ".admission.lock")).acquire(timeout=5)
+        lock = FileLock(str(_ensure_queue() / ".admission.lock"))
+        lock.acquire(timeout=5)
     except (OSError, NotImplementedError) as exc:
         raise BudgetHeld("correction admission unavailable") from exc
+    try:
+        yield
+    finally:
+        # Unlocking cannot undo a commit or turn a refusal into a queue request.
+        try:
+            lock.release()
+        except (OSError, NotImplementedError):
+            logging.getLogger(__name__).warning("correction lock release failed")
+            if lock.is_locked:
+                with suppress(OSError, NotImplementedError):
+                    lock.release()
 
 
 def safe_add(

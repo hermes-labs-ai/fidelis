@@ -666,6 +666,57 @@ def test_live_correction_bounds_admission_wait(live_memory, explicit):
     assert safe_add(live_memory, TEXT_B, USER, **options)["status"] == "stored"
 
 
+@pytest.mark.parametrize("live_memory", ["plain"], indirect=True)
+@pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.parametrize("expected", ["stored", "rejected", "queued"])
+@pytest.mark.parametrize("timing", ["before", "after"])
+def test_live_correction_preserves_outcome_on_release_error(
+    live_memory, explicit, expected, timing, monkeypatch, caplog,
+):
+    from filelock import FileLock
+
+    store = live_memory.vector_store
+    store.rows["A"] = {"data": TEXT_A, "user_id": USER}
+    queue = degrade._ensure_queue()
+    lock = FileLock(str(queue / ".admission.lock"))
+    release = lock.release
+    failed = False
+
+    def fail_release():
+        nonlocal failed
+        if failed:
+            return release()
+        failed = True
+        if timing == "after":
+            release()
+        raise OSError("private lock details")
+
+    monkeypatch.setattr(lock, "release", fail_release)
+    monkeypatch.setattr(degrade, "FileLock", lambda path: lock, raising=False)
+    if expected == "rejected":
+        def replace(*args, **kwargs):
+            store.rows["A"]["data"] = TEXT_C
+            return [1.0, 0.0, 0.0]
+        live_memory.embedding_model.embed = replace
+    elif expected == "queued":
+        store.insert = Mock(side_effect=ConnectionError("insert unavailable"))
+
+    result = safe_add(live_memory, TEXT_B, USER, kind="store", record_id="fix" if explicit else None,
+                      metadata={"supersedes": ["A"]})
+    assert result["status"] == expected
+    assert set(store.rows) == ({"A", result["id"]} if expected == "stored" else {"A"})
+    files = list(queue.glob("*.json"))
+    if expected == "queued":
+        assert len(files) == 1 and json.loads(files[0].read_text())["id"] == result["id"]
+        assert "insert unavailable" in result["reason"]
+    else:
+        assert not files
+    with FileLock(str(queue / ".admission.lock")).acquire(timeout=0):
+        assert not lock.is_locked
+    assert "correction lock release failed" in caplog.text
+    assert "private lock details" not in caplog.text + str(result)
+
+
 def test_live_correction_lock_failure_is_not_an_outage_retry(tmp_path, monkeypatch):
     from tests.test_store_budget import Embedder, Store
 
